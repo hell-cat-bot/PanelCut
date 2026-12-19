@@ -1,0 +1,90 @@
+"""Cutline web-app configuration: limits, paths and ETA tuning."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+from pathlib import Path
+
+VERSION = "1.0.0"
+
+# ---- Upload / compute limits (authoritative, enforced server-side) --------
+MAX_UPLOAD_MB = 15
+MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024          # 15,728,640 bytes
+MULTIPART_OVERHEAD_BYTES = 1 * 1024 * 1024              # boundary/headers/fields
+MAX_REQUEST_BYTES = MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES  # 16 MiB
+
+MAX_PDF_COUNT = 1
+MAX_PDF_PAGES = 40
+MAX_IMAGES = 10
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
+ALLOWED_EXTENSIONS = (".pdf", ".jpg", ".jpeg", ".png", ".webp")
+
+MAX_IMAGE_PIXELS = 36_000_000
+MAX_TOTAL_IMAGE_PIXELS = 120_000_000
+MAX_TOTAL_PDF_PIXELS = 500_000_000
+MAX_PAGE_PIXELS = 64_000_000
+RENDER_WIDTH = 1600
+
+# ---- Queue / concurrency ---------------------------------------------------
+QUEUE_CAPACITY = 6                 # waiting jobs; plus 1 active job
+MAX_ACTIVE_PER_CLIENT = 1
+MAX_COMPLETED_JOBS = 12
+JOB_IDLE_TTL_SECONDS = 45 * 60
+JOB_MAX_TTL_SECONDS = 3 * 60 * 60
+JANITOR_INTERVAL_SECONDS = 30
+
+# ---- Media -----------------------------------------------------------------
+PREVIEW_MAX_DIM = 2200
+PREVIEW_QUALITY = 86
+EXPORT_QUALITY = 95
+PNG_COMPRESSION = 2
+
+# ---- ETA model (seconds per megapixel of planned page pixels) --------------
+# Calibrated on synthetic fixtures and adjusted conservatively for shared
+# Community Cloud CPUs (see handoff.md).  The manager adapts to real timings.
+SPEED_PRIOR_S_PER_MP = float(os.environ.get("CUTLINE_SPEED_PRIOR", "0.42"))
+SPEED_MIN_S_PER_MP = 0.03
+SPEED_MAX_S_PER_MP = 6.0
+FINALIZE_BASE_SECONDS = 0.7
+FINALIZE_PER_PANEL_SECONDS = 0.03
+EXPECTED_PANELS_PER_PAGE = 1.4      # prior for preview-count finalize estimates
+MAX_EXPECTED_PANELS = 40
+FINALIZE_QUEUE_SLACK_SECONDS = 0.8  # unknown panel count while a job is still queued
+SPEED_BLEND_MIN_MP = 6.0            # own-job measurements start mattering here
+SPEED_EMA_ALPHA = 0.30
+
+# ---- Filesystem ------------------------------------------------------------
+ASSETS_DIR = Path(__file__).resolve().parent / "assets"
+FONTS_DIR = ASSETS_DIR / "fonts"
+FONT_NAMES = {
+    "anton-400.woff2",
+    "dm-sans.woff2",
+    "dm-sans-italic.woff2",
+    "instrument-serif-italic.woff2",
+    "jetbrains-mono.woff2",
+}
+
+
+def get_data_dir() -> Path:
+    """Runtime data directory.  Always ephemeral OS temp storage by default."""
+    override = os.environ.get("CUTLINE_DATA_DIR")
+    base = Path(override) if override else Path(tempfile.gettempdir()) / "cutline_jobs"
+    return base
+
+
+def public_config() -> dict:
+    """Limits exposed to the frontend (for live validation + display)."""
+    return {
+        "version": VERSION,
+        "maxUploadMb": MAX_UPLOAD_MB,
+        "maxUploadBytes": MAX_UPLOAD_BYTES,
+        "maxPdfPages": MAX_PDF_PAGES,
+        "maxImages": MAX_IMAGES,
+        "queueCapacity": QUEUE_CAPACITY,
+        "imageExtensions": list(IMAGE_EXTENSIONS),
+        "allowedExtensions": list(ALLOWED_EXTENSIONS),
+        "maxImagePixels": MAX_IMAGE_PIXELS,
+        "maxTotalImagePixels": MAX_TOTAL_IMAGE_PIXELS,
+        "ttlMinutes": JOB_IDLE_TTL_SECONDS // 60,
+    }

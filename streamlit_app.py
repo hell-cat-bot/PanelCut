@@ -1,0 +1,43 @@
+"""Cutline ASGI entrypoint for Streamlit Community Cloud.
+
+Deploy this file as the app entrypoint (``streamlit run streamlit_app.py``).
+It wraps the real Streamlit page (``ui_app.py``) with Starlette ``/api/*``
+routes, upload-size middleware and lifespan hooks for the single-worker job
+manager.  All heavy work happens in that worker thread; ``ui_app.py`` only
+mounts the Cutline custom component.
+"""
+
+from __future__ import annotations
+
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import streamlit as st
+
+from cutline.errors import ApiError
+from cutline.jobs import get_manager
+from cutline.routes import (
+    api_exception_handler,
+    build_middleware,
+    build_routes,
+)
+
+APP_DIR = Path(__file__).resolve().parent
+
+
+@asynccontextmanager
+async def lifespan(_app):
+    manager = get_manager()
+    try:
+        yield {"manager": manager}
+    finally:
+        manager.shutdown()
+
+
+app = st.App(
+    APP_DIR / "ui_app.py",
+    routes=build_routes(get_manager),
+    middleware=build_middleware(),
+    lifespan=lifespan,
+    exception_handlers={ApiError: api_exception_handler},
+)

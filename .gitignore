@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+extractor_out/
+output/
+.agents/
+tests/e2e/_qa/

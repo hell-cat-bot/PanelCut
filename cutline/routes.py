@@ -1,0 +1,299 @@
+"""Starlette API routes mounted beside Streamlit via ``st.App``."""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Any, Callable
+
+from starlette.concurrency import run_in_threadpool
+from starlette.requests import Request
+from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.routing import Route
+
+from . import config
+from .errors import ApiError, ValidationError
+from .jobs import JobManager, get_manager
+from .validation import stage_upload
+
+logger = logging.getLogger("cutline.routes")
+
+
+def _json(body: Any, status_code: int = 200, headers: dict[str, str] | None = None) -> JSONResponse:
+    hdrs = {"Cache-Control": "no-store"}
+    if headers:
+        hdrs.update(headers)
+    return JSONResponse(body, status_code=status_code, headers=hdrs)
+
+
+def _token(request: Request) -> str | None:
+    return request.query_params.get("token") or request.headers.get("x-job-token")
+
+
+def _require_token(request: Request) -> str:
+    token = _token(request)
+    if not token:
+        raise ApiError("Missing access token.", code="unauthorized", status_code=401)
+    return token
+
+
+def _error_response(exc: ApiError) -> JSONResponse:
+    return _json(exc.payload(), status_code=exc.status_code)
+
+
+def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list[Route]:
+    """Create the ``/api`` routes.  Called once when constructing ``st.App``."""
+
+    async def health(request: Request) -> Response:
+        mgr = manager_getter()
+        return _json(mgr.health())
+
+    async def font_asset(request: Request) -> Response:
+        name = request.path_params.get("name", "")
+        if name not in config.FONT_NAMES:
+            return _json({"error": {"code": "not_found", "message": "Font not found."}}, 404)
+        path = config.FONTS_DIR / name
+        if not path.is_file():
+            return _json({"error": {"code": "not_found", "message": "Font not found."}}, 404)
+        return FileResponse(
+            path,
+            media_type="font/woff2",
+            headers={"Cache-Control": "public, max-age=31536000, immutable"},
+        )
+
+    async def create_job(request: Request) -> Response:
+        mgr = manager_getter()
+        ctype = (request.headers.get("content-type") or "").lower()
+        if "multipart/form-data" not in ctype:
+            return _error_response(ValidationError(
+                "Upload files as multipart/form-data.", code="bad_content_type"))
+        try:
+            async with request.form(max_files=config.MAX_IMAGES + 2, max_fields=24) as form:
+                files = form.getlist("files")
+                client_id = form.get("client_id") or request.headers.get("x-client-id")
+                staged = await run_in_threadpool(stage_upload, files, form, mgr.incoming_dir)
+                job = await run_in_threadpool(mgr.submit_job, staged, client_id)
+            snap = mgr.get_snapshot(job.id, job.token, include_panels=False)
+            snap["token"] = job.token
+            return _json(snap, status_code=201)
+        except ApiError as exc:
+            return _error_response(exc)
+        except Exception:
+            logger.exception("create_job failed")
+            return _json({"error": {
+                "code": "internal_error",
+                "message": "Upload failed unexpectedly. Try again — if it keeps failing, refresh the page.",
+            }}, 500)
+
+    async def get_job(request: Request) -> Response:
+        mgr = manager_getter()
+        try:
+            token = _require_token(request)
+            snap = await run_in_threadpool(
+                mgr.get_snapshot, request.path_params["job_id"], token, include_panels=True)
+            return _json(snap)
+        except ApiError as exc:
+            return _error_response(exc)
+        except Exception:
+            logger.exception("get_job failed")
+            return _json({"error": {"code": "internal_error", "message": "Could not load job status."}}, 500)
+
+    async def cancel_job(request: Request) -> Response:
+        mgr = manager_getter()
+        try:
+            token = _require_token(request)
+            snap = await run_in_threadpool(mgr.cancel_job, request.path_params["job_id"], token)
+            return _json(snap)
+        except ApiError as exc:
+            return _error_response(exc)
+
+    async def panel_preview(request: Request) -> Response:
+        mgr = manager_getter()
+        try:
+            token = _require_token(request)
+            path = await run_in_threadpool(
+                mgr.preview_file, request.path_params["job_id"], token,
+                request.path_params["panel_id"], request.query_params.get("r"),
+                request.query_params.get("variant", "panel"),
+                request.query_params.get("rotation"))
+            return FileResponse(
+                path,
+                media_type="image/jpeg",
+                headers={"Cache-Control": "private, max-age=3600, immutable"},
+            )
+        except ApiError as exc:
+            return _error_response(exc)
+        except FileNotFoundError:
+            return _json({"error": {"code": "preview_missing", "message": "Preview is not available."}}, 404)
+        except Exception:
+            logger.exception("panel_preview failed")
+            return _json({"error": {"code": "internal_error", "message": "Could not load preview."}}, 500)
+
+    async def panel_source(request: Request) -> Response:
+        mgr = manager_getter()
+        try:
+            token = _require_token(request)
+            path, filename = await run_in_threadpool(
+                mgr.get_panel_file, request.path_params["job_id"], token,
+                request.path_params["panel_id"])
+            return FileResponse(
+                path,
+                media_type="image/png",
+                filename=Path(filename).with_suffix(".png").name,
+                headers={"Cache-Control": "private, max-age=300"},
+            )
+        except ApiError as exc:
+            return _error_response(exc)
+        except FileNotFoundError:
+            return _json({"error": {"code": "panel_missing", "message": "Panel source is not available."}}, 404)
+
+    async def patch_panel(request: Request) -> Response:
+        mgr = manager_getter()
+        try:
+            token = _require_token(request)
+            try:
+                payload = await request.json()
+            except Exception as exc:
+                raise ValidationError("Send valid JSON to update a panel.", code="bad_request") from exc
+            result = await run_in_threadpool(
+                mgr.patch_panel, request.path_params["job_id"], token,
+                request.path_params["panel_id"], payload)
+            return _json(result)
+        except ApiError as exc:
+            return _error_response(exc)
+        except Exception:
+            logger.exception("patch_panel failed")
+            return _json({"error": {"code": "internal_error", "message": "Could not save this edit."}}, 500)
+
+    async def restore_all(request: Request) -> Response:
+        mgr = manager_getter()
+        try:
+            token = _require_token(request)
+            result = await run_in_threadpool(
+                mgr.restore_all, request.path_params["job_id"], token)
+            return _json(result)
+        except ApiError as exc:
+            return _error_response(exc)
+
+    async def export_zip(request: Request) -> Response:
+        mgr = manager_getter()
+        try:
+            token = _require_token(request)
+            path, filename = await run_in_threadpool(
+                mgr.ensure_zip, request.path_params["job_id"], token)
+            return FileResponse(
+                path,
+                media_type="application/zip",
+                filename=filename,
+                headers={"Cache-Control": "no-store"},
+            )
+        except ApiError as exc:
+            return _error_response(exc)
+        except Exception:
+            logger.exception("export_zip failed")
+            return _json({"error": {"code": "internal_error", "message": "Could not build the ZIP."}}, 500)
+
+    return [
+        Route("/api/health", health, methods=["GET"]),
+        Route("/api/assets/fonts/{name}", font_asset, methods=["GET"]),
+        Route("/api/jobs", create_job, methods=["POST"]),
+        Route("/api/jobs/{job_id}/panels/restore-all", restore_all, methods=["POST"]),
+        Route("/api/jobs/{job_id}/panels/{panel_id}/preview", panel_preview, methods=["GET"]),
+        Route("/api/jobs/{job_id}/panels/{panel_id}/source", panel_source, methods=["GET"]),
+        Route("/api/jobs/{job_id}/panels/{panel_id}", patch_panel, methods=["PATCH"]),
+        Route("/api/jobs/{job_id}/export.zip", export_zip, methods=["GET"]),
+        Route("/api/jobs/{job_id}/cancel", cancel_job, methods=["POST"]),
+        Route("/api/jobs/{job_id}", get_job, methods=["GET"]),
+    ]
+
+
+class ApiGuardMiddleware:
+    """ASGI middleware: enforce upload body cap, security + cache headers on /api/*."""
+
+    def __init__(self, app: Any, max_request_bytes: int = config.MAX_REQUEST_BYTES):
+        self.app = app
+        self.max_request_bytes = int(max_request_bytes)
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http" or not str(scope.get("path", "")).startswith("/api/"):
+            await self.app(scope, receive, send)
+            return
+
+        path = str(scope.get("path", ""))
+        method = str(scope.get("method", "GET")).upper()
+        if path == "/api/jobs" and method == "POST":
+            headers = {k.lower(): v for k, v in (scope.get("headers") or [])}
+            raw_len = headers.get(b"content-length")
+            if raw_len is None:
+                await _send_json(send, 411, {
+                    "error": {
+                        "code": "length_required",
+                        "message": "Upload must include a Content-Length header.",
+                    }
+                })
+                return
+            try:
+                length = int(raw_len)
+            except (TypeError, ValueError):
+                length = -1
+            if length < 0:
+                await _send_json(send, 400, {
+                    "error": {"code": "bad_request", "message": "Invalid Content-Length header."}
+                })
+                return
+            if length > self.max_request_bytes:
+                await _send_json(send, 413, {
+                    "error": {
+                        "code": "too_large",
+                        "message": (
+                            f"That upload is over the {config.MAX_UPLOAD_MB} MB limit. "
+                            "Trim the PDF or remove a few images, then try again."
+                        ),
+                    }
+                })
+                return
+
+        async def send_wrapper(message: dict[str, Any]) -> None:
+            if message.get("type") == "http.response.start":
+                headers = list(message.get("headers") or [])
+                lower_names = {k.lower() for k, _ in headers}
+                if b"x-content-type-options" not in lower_names:
+                    headers.append((b"x-content-type-options", b"nosniff"))
+                if b"referrer-policy" not in lower_names:
+                    headers.append((b"referrer-policy", b"no-referrer"))
+                if b"cache-control" not in lower_names:
+                    headers.append((b"cache-control", b"no-store"))
+                message["headers"] = headers
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
+
+
+async def _send_json(send: Any, status: int, body: dict[str, Any]) -> None:
+    raw = json.dumps(body).encode("utf-8")
+    await send({
+        "type": "http.response.start",
+        "status": status,
+        "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(raw)).encode("ascii")),
+            (b"cache-control", b"no-store"),
+            (b"x-content-type-options", b"nosniff"),
+            (b"referrer-policy", b"no-referrer"),
+        ],
+    })
+    await send({"type": "http.response.body", "body": raw})
+
+
+async def api_exception_handler(request: Request, exc: Exception) -> Response:
+    if isinstance(exc, ApiError):
+        return _error_response(exc)
+    logger.exception("unhandled API exception")
+    return _json({"error": {"code": "internal_error", "message": "Unexpected server error."}}, 500)
+
+
+def build_middleware() -> list[Any]:
+    from starlette.middleware import Middleware
+
+    return [Middleware(ApiGuardMiddleware, max_request_bytes=config.MAX_REQUEST_BYTES)]
