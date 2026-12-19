@@ -1,6 +1,12 @@
-/* Cutline Studio — Streamlit Custom Component v2 frontend (vanilla ES module, no dependencies). */
+/* PanelCut — Streamlit Custom Component v2 frontend (vanilla ES module, no dependencies). */
+
+const CONTACT_EMAIL = 'ayandeep76@gmail.com';
+const MAILTO_BULK = `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent('PanelCut bulk processing')}&body=${encodeURIComponent("Hi,\n\nI'd like to talk about processing more than one chapter with PanelCut.\n\nHow many chapters:\nWhat I'm making:\n\nThanks!")}`;
 
 const ICONS = {
+  home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/>',
+  mail: '<rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
   upload: '<path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
   fileText: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-4.5-4.5L5 21"/>',
@@ -196,7 +202,7 @@ function heroArtHTML() {
     <div class="cl-art-sheet">
       <div class="cl-art-bar">
         <span class="cl-mono">chapter_07.pdf</span>
-        <span class="cl-art-bar-chip">strip mode</span>
+        <span class="cl-art-bar-chip">Webtoon</span>
       </div>
       <div class="cl-art-strip">
         <div class="cl-art-panel cl-art-panel-1">
@@ -214,8 +220,8 @@ function heroArtHTML() {
       <span class="cl-art-badge-num">12</span>
       <span class="cl-art-badge-label">panels<br>kept</span>
     </div>
-    <div class="cl-art-badge cl-art-badge-b">${icon('check', 14)} 19 bubbles dropped</div>
-    <div class="cl-art-note cl-mono">800 × 14,400 native · q95 master</div>
+    <div class="cl-art-badge cl-art-badge-b">${icon('check', 14)} 19 bubbles removed</div>
+    <div class="cl-art-note cl-mono">800 × 14,400 px native · q95 export</div>
   </div>`;
 }
 
@@ -271,8 +277,8 @@ function fullPreviewUrl(panelId, rotation) {
 function getClientId() {
   if (clientIdMem) return clientIdMem;
   try {
-    const key = 'cutline.client_id';
-    let val = window.localStorage.getItem(key);
+    const key = 'panelcut.client_id';
+    let val = window.localStorage.getItem(key) || window.localStorage.getItem('cutline.client_id');
     if (!val) {
       val = (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : `c-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       window.localStorage.setItem(key, val);
@@ -407,7 +413,7 @@ function addFiles(fileList) {
   }
   if (pdfs.length === 1) {
     if (state.files.length) {
-      setFileError('Clear the current queue first, then add your PDF. Cutline takes one PDF or up to 10 images per job.');
+      setFileError(`Clear the queue first, then add your PDF. PanelCut takes one PDF or up to ${maxImages()} images per job.`);
       return;
     }
     const file = pdfs[0];
@@ -543,20 +549,23 @@ function dropzoneHTML() {
   if (full) {
     return `<div class="cl-dropzone cl-dropzone-compact cl-dropzone-locked">
       <span class="cl-dropzone-icon cl-dropzone-icon-sm">${icon('check', 20)}</span>
-      <span class="cl-dropzone-copy"><strong>${maxImages()} of ${maxImages()} images queued</strong><span>Remove one to add another, or reorder them on the right.</span></span>
+      <span class="cl-dropzone-copy"><strong>${maxImages()} of ${maxImages()} images queued</strong><span>Remove one to add another, or reorder them in the list.</span></span>
     </div>`;
   }
   return `<button type="button" class="cl-dropzone cl-dropzone-compact" id="cl-dropzone" data-action="browse">
     <span class="cl-dropzone-icon cl-dropzone-icon-sm">${icon('plus', 20)}</span>
-    <span class="cl-dropzone-copy"><strong>Add more images</strong><span>${state.files.length} of ${maxImages()} queued · natural-sorted by name, then appended in order.</span></span>
+    <span class="cl-dropzone-copy"><strong>Add more images</strong><span>${state.files.length} of ${maxImages()} queued · new images are sorted by name and added in order.</span></span>
   </button>`;
 }
 
 function readingNotesHTML() {
-  return `<div class="cl-notes" aria-label="How Cutline reads your upload">
-    <div class="cl-note"><span class="cl-note-num">01</span><div><strong>PDF → pages in order</strong><p>Native page rasters are read at original resolution, never upscaled.</p></div></div>
-    <div class="cl-note"><span class="cl-note-num">02</span><div><strong>Images → one continuous strip</strong><p>Your order is the reading order. Scenes split across two images are stitched back together.</p></div></div>
-    <div class="cl-note"><span class="cl-note-num">03</span><div><strong>Panels cut, bubbles dropped</strong><p>Blank gutters, speech bubbles, and filler bands are removed. Artwork stays untouched.</p></div></div>
+  const pages = state.cfg.maxPdfPages || 40;
+  const imgs = state.cfg.maxImages || 10;
+  return `<div class="cl-notes" aria-label="What happens next">
+    <p class="cl-kicker cl-notes-kicker">What happens next</p>
+    <div class="cl-note"><span class="cl-note-num">01</span><div><strong>Upload your chapter</strong><p>One PDF up to ${pages} pages, or up to ${imgs} images in reading order.</p></div></div>
+    <div class="cl-note"><span class="cl-note-num">02</span><div><strong>PanelCut does the cutting</strong><p>Every panel is trimmed, bubbles and gutters are dropped, and split scenes are joined.</p></div></div>
+    <div class="cl-note"><span class="cl-note-num">03</span><div><strong>Review and download</strong><p>Crop or bin anything you don’t need, then grab the full-quality JPGs + manifest.json in one ZIP.</p></div></div>
   </div>`;
 }
 
@@ -568,8 +577,8 @@ function queueCardHTML() {
   if (!state.files.length) {
     body = `<div class="cl-queue-empty">
       <span class="cl-queue-empty-icon">${icon('layers', 24)}</span>
-      <p><strong>Your files line up here.</strong></p>
-      <p>Images appear as a numbered list, in the order Cutline will read them. Drag rows or use the arrows to reorder.</p>
+      <p><strong>No files yet.</strong></p>
+      <p>Add a chapter PDF or up to ${maxImages()} images. Images appear here in reading order — drag rows or use the arrows to reorder.</p>
     </div>`;
   } else if (pdf) {
     body = `<div class="cl-file-row cl-file-row-pdf" data-file-id="${pdf.id}">
@@ -608,28 +617,28 @@ function queueCardHTML() {
   ].join(' · ');
 
   return `<div class="cl-queue-head">
-      <div><p class="cl-kicker">Queue</p><h3 class="cl-queue-title">${countLabel}</h3></div>
+      <div><p class="cl-kicker">Your files</p><h3 class="cl-queue-title">${countLabel}</h3></div>
       ${state.files.length ? `<button type="button" class="cl-text-btn" data-action="clear-files">Clear all</button>` : ''}
     </div>
     <div class="cl-queue-body">${body}</div>
     <div class="cl-settings">
       <button type="button" class="cl-settings-toggle" data-action="toggle-advanced" aria-expanded="${state.advancedOpen}" aria-controls="cl-advanced">
-        <span class="cl-settings-label">${icon('sliders', 16)} Extraction settings</span>
+        <span class="cl-settings-label">${icon('sliders', 16)} Cutting options</span>
         <span class="cl-settings-summary">${summary} ${icon('chevronDown', 15, 'cl-chev')}</span>
       </button>
       <div class="cl-advanced" id="cl-advanced" ${state.advancedOpen ? '' : 'hidden'}>
         <label class="cl-toggle-row">
-          <span class="cl-toggle-copy"><span class="cl-toggle-title">Merge split scenes</span><span class="cl-toggle-desc">Stitch a panel cut by a page or image break.</span></span>
+          <span class="cl-toggle-copy"><span class="cl-toggle-title">Merge split scenes</span><span class="cl-toggle-desc">Rejoin a panel cut across a page or image break.</span></span>
           <input type="checkbox" data-option="merge_pages" ${o.merge_pages ? 'checked' : ''}>
           <span class="cl-switch" aria-hidden="true"></span>
         </label>
         <label class="cl-toggle-row">
-          <span class="cl-toggle-copy"><span class="cl-toggle-title">Keep text-only boxes</span><span class="cl-toggle-desc">Also keep speech bubbles and SFX-only crops.</span></span>
+          <span class="cl-toggle-copy"><span class="cl-toggle-title">Keep text &amp; speech bubbles</span><span class="cl-toggle-desc">Leave speech bubbles and text-only crops in the output.</span></span>
           <input type="checkbox" data-option="keep_text" ${o.keep_text ? 'checked' : ''}>
           <span class="cl-switch" aria-hidden="true"></span>
         </label>
         <label class="cl-toggle-row">
-          <span class="cl-toggle-copy"><span class="cl-toggle-title">Right-to-left page order</span><span class="cl-toggle-desc">For classic manga pages only. Strips always read top to bottom.</span></span>
+          <span class="cl-toggle-copy"><span class="cl-toggle-title">Right-to-left page order</span><span class="cl-toggle-desc">For classic manga pages. Webtoon strips always read top to bottom.</span></span>
           <input type="checkbox" data-option="rtl" ${o.rtl ? 'checked' : ''}>
           <span class="cl-switch" aria-hidden="true"></span>
         </label>
@@ -639,7 +648,7 @@ function queueCardHTML() {
       <button type="button" class="cl-btn cl-btn-primary cl-btn-xl cl-start" id="cl-start-btn" data-action="start" data-testid="start-btn" ${state.files.length ? '' : 'disabled'}>
         <span>Extract panels</span>${icon('arrowRight', 20)}
       </button>
-      <p class="cl-privacy">${icon('shield', 14)} <span>Files stay private to this session and auto-delete after ${state.cfg.ttlMinutes || 45} minutes.</span></p>
+      <p class="cl-privacy">${icon('shield', 14)} <span>Private to your session — files auto-delete after ${state.cfg.ttlMinutes || 45} min idle.</span></p>
     </div>`;
 }
 
@@ -668,17 +677,46 @@ function studioBodyHTML() {
 function landingNavHTML() {
   return `<header class="cl-nav">
     <div class="cl-nav-in">
-      <a class="cl-brand" href="#top" data-action="scroll-top" aria-label="Cutline home">
+      <a class="cl-brand" href="#top" data-action="scroll-top" aria-label="PanelCut home">
         ${brandMark(34)}
-        <span class="cl-brand-text"><span class="cl-brand-name">CUTLINE</span><span class="cl-brand-sub">PANEL STUDIO</span></span>
+        <span class="cl-brand-text"><span class="cl-brand-name">PANELCUT</span><span class="cl-brand-sub">STUDIO</span></span>
       </a>
       <nav class="cl-nav-links" aria-label="On this page">
-        <a href="#cl-how" data-action="scroll-how">How it cuts</a>
-        <a href="#cl-limits" data-action="scroll-limits">Limits</a>
+        <a href="#cl-how" data-action="scroll-how">Why PanelCut</a>
+        <a href="#cl-what" data-action="scroll-what">What you get</a>
+        <a href="#cl-bulk" data-action="scroll-bulk">Bulk &amp; custom</a>
       </nav>
       <button type="button" class="cl-btn cl-btn-small cl-btn-ink" data-action="focus-upload">${icon('upload', 15)} Upload files</button>
     </div>
   </header>`;
+}
+
+function bulkHTML() {
+  return `<section class="cl-bulk" id="cl-bulk">
+    <div class="cl-wrap">
+      <div class="cl-bulk-card">
+        <div class="cl-bulk-copy">
+          <p class="cl-kicker"><span class="cl-kicker-bar"></span> Bulk &amp; custom workflows</p>
+          <h2 class="cl-bulk-title">Got a whole series to cut?</h2>
+          <p class="cl-bulk-lead">The free studio handles one chapter at a time. If you need to process a whole series, batch a folder of PDFs, or fit PanelCut into your own recap workflow, get in touch and we’ll work out a setup that suits you.</p>
+          <ul class="cl-bulk-list">
+            <li>${icon('check', 15)} <span>Multiple chapters in one go</span></li>
+            <li>${icon('check', 15)} <span>Bigger batches &amp; custom limits</span></li>
+            <li>${icon('check', 15)} <span>Options shaped around your workflow</span></li>
+          </ul>
+        </div>
+        <div class="cl-bulk-contact">
+          <p class="cl-mono cl-bulk-label">Email me directly</p>
+          <a class="cl-bulk-email" href="${MAILTO_BULK}">${CONTACT_EMAIL}</a>
+          <div class="cl-bulk-actions">
+            <a class="cl-btn cl-btn-primary" href="${MAILTO_BULK}">${icon('mail', 17)} <span>Send an email</span></a>
+            <button type="button" class="cl-btn cl-btn-outline-light" data-action="copy-email" data-testid="copy-email">${icon('copy', 16)} <span>Copy address</span></button>
+          </div>
+          <p class="cl-bulk-note">Tell me roughly how many chapters you’re working with and what you’re making — I’ll get back to you.</p>
+        </div>
+      </div>
+    </div>
+  </section>`;
 }
 
 function landingHTML() {
@@ -686,23 +724,25 @@ function landingHTML() {
   const pages = state.cfg.maxPdfPages || 40;
   const imgs = state.cfg.maxImages || 10;
   const ttl = state.cfg.ttlMinutes || 45;
+  const year = new Date().getFullYear();
   return `<div class="cl-page cl-page-landing" id="cl-main">
     ${landingNavHTML()}
     <section class="cl-hero" id="top">
       <div class="cl-wrap cl-hero-grid">
         <div class="cl-hero-copy">
           <p class="cl-kicker cl-reveal"><span class="cl-kicker-bar"></span> Manhwa · Manga · Webtoon panel extractor</p>
-          <h1 class="cl-hero-title cl-reveal">Cut the scroll.<br><span class="cl-hero-em">Keep the <em>story.</em></span></h1>
-          <p class="cl-hero-sub cl-reveal">Drop a chapter PDF or up to ${imgs} ordered images. Cutline lifts every artwork panel out of the gutters, drops the speech bubbles, and hands you a clean, editable set — ready to zip.</p>
+          <h1 class="cl-hero-title cl-reveal">One chapter in.<br><span class="cl-hero-em">Every <em>panel out.</em></span></h1>
+          <p class="cl-hero-sub cl-reveal">PanelCut turns a manga, manhwa, or webtoon PDF into clean, individual panels and scenes — ready for recaps, videos, threads, or whatever you’re making. What used to take an hour of screenshots and manual cropping now takes seconds.</p>
           <ul class="cl-points cl-reveal">
-            <li>${icon('check', 16)} <span>Speech bubbles &amp; filler bands dropped</span></li>
+            <li>${icon('check', 16)} <span>Every panel trimmed and cleaned up</span></li>
+            <li>${icon('check', 16)} <span>Bubbles, filler and blank gutters removed</span></li>
             <li>${icon('check', 16)} <span>Scenes split across pages stitched back together</span></li>
-            <li>${icon('check', 16)} <span>Native resolution kept · q95 JPEG export</span></li>
           </ul>
           <div class="cl-hero-cta cl-reveal">
-            <button type="button" class="cl-btn cl-btn-primary cl-btn-xl" data-action="focus-upload">${icon('upload', 19)} <span>Choose your chapter</span></button>
-            <span class="cl-hero-cta-note">Free · no account · auto-deletes</span>
+            <button type="button" class="cl-btn cl-btn-primary cl-btn-xl" data-action="focus-upload">${icon('upload', 19)} <span>Upload your chapter</span></button>
+            <a class="cl-hero-link" href="#cl-how" data-action="scroll-how">See how it works ${icon('arrowDown', 15)}</a>
           </div>
+          <p class="cl-hero-note cl-reveal">Free to use · no account · files auto-delete</p>
         </div>
         <div class="cl-hero-visual cl-reveal">${heroArtHTML()}</div>
       </div>
@@ -712,10 +752,10 @@ function landingHTML() {
       <div class="cl-studio-card">
         <div class="cl-sec-head">
           <div>
-            <p class="cl-kicker"><span class="cl-kicker-bar"></span> Step 01 — Upload</p>
-            <h2 class="cl-sec-title">Drop your chapter.</h2>
+            <p class="cl-kicker"><span class="cl-kicker-bar"></span> Start a cut</p>
+            <h2 class="cl-sec-title">Drop in your chapter.</h2>
           </div>
-          <p class="cl-sec-note">One chapter per job. PDF pages or image slices are read top to bottom.</p>
+          <p class="cl-sec-note">One PDF or up to ${imgs} ordered images. You’ll review every panel before you download.</p>
         </div>
         <div id="cl-studio-body">${studioBodyHTML()}</div>
       </div>
@@ -724,60 +764,70 @@ function landingHTML() {
     <section class="cl-steps cl-wrap" id="cl-how">
       <div class="cl-sec-head">
         <div>
-          <p class="cl-kicker"><span class="cl-kicker-bar"></span> The process</p>
-          <h2 class="cl-sec-title">From chapter to clean panels.</h2>
+          <p class="cl-kicker"><span class="cl-kicker-bar"></span> Why PanelCut</p>
+          <h2 class="cl-sec-title">Less time cropping.<br><em>More time creating.</em></h2>
         </div>
-        <p class="cl-sec-note">No OCR, no accounts, no model downloads. Just a tuned classical-vision pipeline running on this Streamlit app.</p>
+        <p class="cl-sec-note">Built for recaps, Shorts, threads, carousels and reviews — for anyone who needs the panels without the busywork.</p>
       </div>
       <ol class="cl-step-grid">
         <li class="cl-step-card">
-          <div class="cl-step-card-top"><span class="cl-step-index">01</span><span class="cl-step-card-icon">${icon('upload', 22)}</span></div>
-          <h3>Queue your files</h3>
-          <p>Drop one PDF up to ${pages} pages, or up to ${imgs} images. Images keep your reading order — drag or use the arrows to fix it before you start.</p>
-          <p class="cl-step-tag cl-mono">≤ ${max} MB per job</p>
+          <div class="cl-step-card-top"><span class="cl-step-index">01</span><span class="cl-step-card-icon">${icon('clock', 22)}</span></div>
+          <h3>Skip the screenshot grind</h3>
+          <p>No more scrolling, snipping and straightening panels by hand. Drop in a chapter and get every panel back in reading order, already trimmed.</p>
+          <p class="cl-step-tag cl-mono">Seconds, not hours</p>
         </li>
         <li class="cl-step-card">
           <div class="cl-step-card-top"><span class="cl-step-index">02</span><span class="cl-step-card-icon">${icon('scissors', 22)}</span></div>
-          <h3>Watch it cut</h3>
-          <p>A live percentage and ETA track every page. If the server is busy, you get a queue position, a wait estimate, or a clear “try again” with an ETA.</p>
-          <p class="cl-step-tag cl-mono">1 job at a time · fair queue</p>
+          <h3>Clean cuts, whole scenes</h3>
+          <p>Speech bubbles, filler strips and blank gutters are removed, while scenes split across a page or image break are stitched back together at native resolution.</p>
+          <p class="cl-step-tag cl-mono">Artwork left intact</p>
         </li>
         <li class="cl-step-card">
-          <div class="cl-step-card-top"><span class="cl-step-index">03</span><span class="cl-step-card-icon">${icon('crop', 22)}</span></div>
-          <h3>Refine &amp; zip</h3>
-          <p>Scroll the panels. Click any panel to crop or rotate it, trash what you don’t need with a one-click undo, then download the full-quality ZIP.</p>
-          <p class="cl-step-tag cl-mono">Lossless masters · q95 export</p>
+          <div class="cl-step-card-top"><span class="cl-step-index">03</span><span class="cl-step-card-icon">${icon('layers', 22)}</span></div>
+          <h3>Ready for your editor</h3>
+          <p>Scroll the results, crop or rotate anything that needs a second look, and bin the rest. Download full-quality JPGs plus a manifest.json in one ZIP.</p>
+          <p class="cl-step-tag cl-mono">Drop into any editor</p>
         </li>
       </ol>
     </section>
 
-    <section class="cl-limits" id="cl-limits">
+    <section class="cl-limits" id="cl-what">
       <div class="cl-wrap">
         <div class="cl-limits-head">
           <div>
-            <p class="cl-kicker cl-kicker-light"><span class="cl-kicker-bar"></span> Built for a free server</p>
-            <h2 class="cl-sec-title cl-sec-title-light">Light on compute.<br>Heavy on quality.</h2>
+            <p class="cl-kicker cl-kicker-light"><span class="cl-kicker-bar"></span> Free to use</p>
+            <h2 class="cl-sec-title cl-sec-title-light">Simple limits.<br><em>Serious quality.</em></h2>
           </div>
-          <p class="cl-limits-intro">Cutline runs on Streamlit Community Cloud Free — roughly 2 shared CPU cores and 2.7 GB of RAM. These guardrails keep every visitor’s chapter fast and the server standing.</p>
+          <p class="cl-limits-intro">No account, no watermark, no resize. Every export is a ZIP of full-quality JPGs at native resolution, plus a manifest.json listing each panel’s order, source page and size.</p>
         </div>
         <div class="cl-limits-grid">
-          <div class="cl-limit"><span class="cl-limit-num">${max}<small>MB</small></span><span class="cl-limit-label">max upload per job</span></div>
-          <div class="cl-limit"><span class="cl-limit-num">${pages}<small>pages</small></span><span class="cl-limit-label">max per PDF · one chapter</span></div>
-          <div class="cl-limit"><span class="cl-limit-num">${imgs}<small>images</small></span><span class="cl-limit-label">ordered slices per job</span></div>
-          <div class="cl-limit"><span class="cl-limit-num">${ttl}<small>min</small></span><span class="cl-limit-label">idle before auto-delete</span></div>
+          <div class="cl-limit"><span class="cl-limit-num">${max}<small>MB</small></span><span class="cl-limit-label">max upload per cut</span></div>
+          <div class="cl-limit"><span class="cl-limit-num">${pages}<small>pages</small></span><span class="cl-limit-label">max per PDF chapter</span></div>
+          <div class="cl-limit"><span class="cl-limit-num">${imgs}<small>images</small></span><span class="cl-limit-label">or ordered slices per cut</span></div>
+          <div class="cl-limit"><span class="cl-limit-num">${ttl}<small>min</small></span><span class="cl-limit-label">idle before files auto-delete</span></div>
         </div>
         <div class="cl-limits-foot">
-          <p>${icon('shield', 18)} <span>Your files live only in this session on the server’s temp disk, protected by a private access token, and are deleted when the session expires. Nothing is published or sent to a third party.</span></p>
-          <p class="cl-mono">One chapter per job · No OCR · No third-party uploads</p>
+          <p>${icon('shield', 18)} <span>Your files stay private to your session, live only in temporary storage, and are deleted automatically. Nothing is published or sent to a third party.</span></p>
+          <p class="cl-mono">One chapter per cut · q95 JPG + manifest.json</p>
         </div>
       </div>
     </section>
 
+    ${bulkHTML()}
+
     <footer class="cl-footer">
       <div class="cl-wrap cl-footer-in">
-        <div class="cl-brand cl-brand-static">${brandMark(26)}<span class="cl-brand-name">CUTLINE</span></div>
-        <p>Classical computer vision for recap workflows. Full panels as-is, no sliced faces.</p>
-        <p class="cl-mono">v${esc(state.cfg.version || '1.0.0')}</p>
+        <div class="cl-footer-brand">
+          <a class="cl-brand" href="#top" data-action="scroll-top" aria-label="PanelCut home">${brandMark(26)}<span class="cl-brand-name">PANELCUT</span></a>
+          <p>Turn chapter PDFs into editor-ready panels.</p>
+        </div>
+        <nav class="cl-footer-links" aria-label="Footer">
+          <a href="#cl-how" data-action="scroll-how">Why PanelCut</a>
+          <a href="#cl-what" data-action="scroll-what">What you get</a>
+          <a href="#cl-bulk" data-action="scroll-bulk">Bulk &amp; custom</a>
+          <a href="${MAILTO_BULK}">${CONTACT_EMAIL}</a>
+        </nav>
+        <p class="cl-mono cl-footer-meta">© ${year} PanelCut · v${esc(state.cfg.version || '1.1.0')}</p>
       </div>
     </footer>
   </div>`;
@@ -826,7 +876,7 @@ function renderLanding() {
   viewEl.inert = false;
   viewEl.innerHTML = landingHTML();
   root.scrollTop = 0;
-  announce('Cutline upload page');
+  announce('PanelCut home page');
 }
 
 /* ------------------------------------------------------------------ */
@@ -858,8 +908,8 @@ function procArtHTML() {
     <div class="cl-proc-art-head"><span class="cl-mono">LIVE CUTTING TABLE</span><span class="cl-proc-art-live"><i></i> Processing</span></div>
     <div class="cl-proc-art-stage">${heroArtHTML()}</div>
     <div class="cl-proc-art-foot">
-      <span class="cl-mono">${icon('shield', 13)} One job at a time</span>
-      <span class="cl-mono">${icon('layers', 13)} Page-by-page memory</span>
+      <span class="cl-mono">${icon('layers', 13)} Native resolution</span>
+      <span class="cl-mono">${icon('shield', 13)} Private session</span>
     </div>
   </div>`;
 }
@@ -875,8 +925,11 @@ function procMetaHTML() {
 function processingNavHTML() {
   return `<header class="cl-nav cl-nav-dark">
     <div class="cl-nav-in">
-      <span class="cl-brand cl-brand-static">${brandMark(34)}<span class="cl-brand-text"><span class="cl-brand-name">CUTLINE</span><span class="cl-brand-sub">PANEL STUDIO</span></span></span>
-      <button type="button" class="cl-btn cl-btn-small cl-btn-outline-light" data-action="cancel-current" id="cl-nav-cancel">${icon('x', 15)} <span id="cl-nav-cancel-label">Cancel</span></button>
+      <button type="button" class="cl-brand cl-brand-btn" data-action="go-home" aria-label="PanelCut — back to home">${brandMark(34)}<span class="cl-brand-text"><span class="cl-brand-name">PANELCUT</span><span class="cl-brand-sub">STUDIO</span></span></button>
+      <div class="cl-nav-actions">
+        <button type="button" class="cl-btn cl-btn-small cl-btn-outline-light" data-action="go-home" data-testid="home-btn">${icon('home', 15)} <span>Home</span></button>
+        <button type="button" class="cl-btn cl-btn-small cl-btn-outline-light" data-action="cancel-current" id="cl-nav-cancel">${icon('x', 15)} <span id="cl-nav-cancel-label">Cancel</span></button>
+      </div>
     </div>
   </header>`;
 }
@@ -886,9 +939,9 @@ function processingHTML() {
     ${processingNavHTML()}
     <main class="cl-proc" id="cl-main">
       <div class="cl-proc-head">
-        <p class="cl-kicker cl-kicker-light"><span class="cl-kicker-bar"></span> Step 02 — Cutting table</p>
-        <h1 class="cl-proc-title" id="cl-proc-title">Reading your chapter.</h1>
-        <p class="cl-proc-sub" id="cl-proc-sub">Keep this tab open — Cutline updates live as each page is cut.</p>
+        <p class="cl-kicker cl-kicker-light"><span class="cl-kicker-bar"></span> Cutting table</p>
+        <h1 class="cl-proc-title" id="cl-proc-title">Cutting your panels.</h1>
+        <p class="cl-proc-sub" id="cl-proc-sub">Keep this tab open — PanelCut updates live as each page is processed.</p>
       </div>
       <div class="cl-proc-grid">
         <section class="cl-proc-panel" aria-label="Extraction progress">
@@ -996,7 +1049,7 @@ function updateProcessingUI() {
     setText('cl-proc-pages', `${state.files.length || 1} ${state.files.length === 1 ? 'file' : 'files'}`);
     setText('cl-proc-elapsed', '—');
     setText('cl-proc-queue', 'Sending');
-    setText('cl-proc-title', 'Sending your chapter.');
+    setText('cl-proc-title', 'Sending your files.');
     setText('cl-proc-sub', currentFileLabel());
     const navLabel = root.querySelector('#cl-nav-cancel-label');
     if (navLabel) navLabel.textContent = 'Cancel upload';
@@ -1031,8 +1084,13 @@ function updateProcessingUI() {
     if (navCancel) navCancel.disabled = false;
   }
 
-  setText('cl-proc-title', snap.state === 'queued' ? 'Waiting for the cutter.' : 'Reading your chapter.');
-  setText('cl-proc-sub', `${snap.name}${snap.kind === 'pdf' ? ' · PDF' : ' · ordered images'} · ${snap.pages_total} page${snap.pages_total === 1 ? '' : 's'} · quality fixed at q95`);
+  const isPdfJob = snap.kind === 'pdf';
+  const totalPages = snap.pages_total || 0;
+  const pageWord = isPdfJob ? 'page' : 'image';
+  setText('cl-proc-title', snap.state === 'queued' ? 'Waiting for the cutter.' : 'Cutting your panels.');
+  setText('cl-proc-sub', isPdfJob
+    ? `${snap.name} · ${totalPages} ${pageWord}${totalPages === 1 ? '' : 's'} · q95 export`
+    : `${totalPages} ordered ${pageWord}${totalPages === 1 ? '' : 's'} · q95 export`);
 
   const elapsed = snap.started_at ? Math.max(0, Date.now() / 1000 - snap.started_at) : 0;
   setText('cl-proc-elapsed', snap.started_at ? fmtDuration(elapsed) : '—');
@@ -1055,9 +1113,9 @@ function updateProcessingUI() {
   }
 
   if (snap.phase === 'finalizing') {
-    setText('cl-phase-label', p.cancelling || snap.cancel_requested ? 'Cancelling…' : 'Rendering previews');
+    setText('cl-phase-label', p.cancelling || snap.cancel_requested ? 'Cancelling…' : 'Preparing previews');
     setText('cl-eta-main', `~${fmtDuration(Math.max(0, d.eta))} left`);
-    setText('cl-eta-sub', `Packing ${snap.panels_total || 'your'} previews for the review feed.`);
+    setText('cl-eta-sub', 'Wrapping up so you can review every panel.');
     setText('cl-proc-queue', 'Cutting');
     updateStepsForMode(snap);
     return;
@@ -1065,7 +1123,7 @@ function updateProcessingUI() {
 
   setText('cl-phase-label', p.cancelling || snap.cancel_requested ? 'Cancelling after the current page' : (snap.phase_label || 'Extracting panels'));
   setText('cl-eta-main', `~${fmtDuration(Math.max(0, d.eta))} left`);
-  setText('cl-eta-sub', `Done around ${fmtClock(Date.now() + Math.max(0, d.eta) * 1000)} · ${snap.pages_done || 0} of ${snap.pages_total} pages cut`);
+  setText('cl-eta-sub', `Done around ${fmtClock(Date.now() + Math.max(0, d.eta) * 1000)} · ${snap.pages_done || 0} of ${totalPages} ${pageWord}${totalPages === 1 ? '' : 's'} cut`);
   setText('cl-proc-queue', 'Cutting');
   updateStepsForMode(snap);
   const pctAnn = Math.floor(shown / 10) * 10;
@@ -1235,7 +1293,7 @@ function trapFocusTo(sel) {
   try {
     const el = root.querySelector(sel);
     if (!el) return;
-    el.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'center' });
+    scrollRootToEl(el, { block: 'center' });
     if (typeof el.focus === 'function') el.focus({ preventScroll: true });
   } catch (_e) { /* ignore */ }
 }
@@ -1400,11 +1458,11 @@ function handleExpired(message) {
 /* ------------------------------------------------------------------ */
 /* busy / terminal / resume                                            */
 /* ------------------------------------------------------------------ */
-function simpleNavHTML(ctaAction, ctaLabel, dark = false) {
+function simpleNavHTML(dark = false) {
   return `<header class="cl-nav ${dark ? 'cl-nav-dark' : ''}">
     <div class="cl-nav-in">
-      <span class="cl-brand cl-brand-static">${brandMark(34)}<span class="cl-brand-text"><span class="cl-brand-name">CUTLINE</span><span class="cl-brand-sub">PANEL STUDIO</span></span></span>
-      <button type="button" class="cl-btn cl-btn-small ${dark ? 'cl-btn-outline-light' : 'cl-btn-ink'}" data-action="${ctaAction}">${ctaLabel}</button>
+      <button type="button" class="cl-brand cl-brand-btn" data-action="go-home" aria-label="PanelCut — back to home">${brandMark(34)}<span class="cl-brand-text"><span class="cl-brand-name">PANELCUT</span><span class="cl-brand-sub">STUDIO</span></span></button>
+      <button type="button" class="cl-btn cl-btn-small cl-nav-home ${dark ? 'cl-btn-outline-light' : 'cl-btn-ink'}" data-action="go-home" data-testid="home-btn">${icon('home', 15)} <span>Home</span></button>
     </div>
   </header>`;
 }
@@ -1423,7 +1481,7 @@ function renderBusy() {
   const eta = state.busy ? state.busy.eta_seconds : 0;
   const cap = state.cfg.queueCapacity || 6;
   viewEl.innerHTML = `<div class="cl-page cl-page-plain">
-    ${simpleNavHTML('busy-back', `${icon('rotateCcw', 15)} <span>Back to upload</span>`, false)}
+    ${simpleNavHTML()}
     <main class="cl-plain-main cl-wrap" id="cl-main">
       <section class="cl-plain-card cl-busy-card" data-testid="busy-view">
         <p class="cl-kicker"><span class="cl-kicker-bar"></span> Queue at capacity</p>
@@ -1441,7 +1499,7 @@ function renderBusy() {
           ${[1, 2, 3, 4].map((n) => `<div class="cl-queue-slot cl-queue-slot-${n}"><span class="cl-mono">#${n}</span></div>`).join('')}
           <span class="cl-queue-art-live">${icon('scissors', 16)} cutting now</span>
         </div>
-        <p class="cl-mono cl-busy-side-note">Fair FIFO queue · 1 active · ${cap} waiting</p>
+        <p class="cl-mono cl-busy-side-note">First come, first served · queue clears in order</p>
       </aside>
     </main>
   </div>`;
@@ -1457,11 +1515,11 @@ function renderTerminal() {
   viewEl.inert = false;
   const t = state.terminal || { kind: 'failed', message: 'Extraction failed unexpectedly.', canRetry: !!state.files.length };
   const cancelled = t.kind === 'cancelled';
-  const title = cancelled ? 'Stopped cleanly.' : t.kind === 'network' ? 'Connection lost.' : 'That one jammed the cutter.';
+  const title = cancelled ? 'Stopped cleanly.' : t.kind === 'network' ? 'Connection lost.' : 'That cut didn’t finish.';
   const kicker = cancelled ? 'Job cancelled' : t.kind === 'network' ? 'Connection interrupted' : 'Extraction failed';
   const em = cancelled ? 'Nothing kept.' : 'Here’s what happened.';
   viewEl.innerHTML = `<div class="cl-page cl-page-plain">
-    ${simpleNavHTML('new-upload', `${icon('plus', 15)} <span>New upload</span>`, false)}
+    ${simpleNavHTML()}
     <main class="cl-plain-main cl-wrap" id="cl-main">
       <section class="cl-plain-card cl-terminal-card" data-testid="terminal-view">
         <span class="cl-terminal-icon ${cancelled ? 'is-cancelled' : ''}">${icon(cancelled ? 'x' : 'alert', 26)}</span>
@@ -1518,6 +1576,47 @@ function newUpload() {
   renderLanding();
 }
 
+function goHome() {
+  // Leaving a live job? Ask the server to cancel it (best effort) so the queue
+  // frees up. Completed jobs are simply forgotten and expire on their own.
+  const job = state.job;
+  const live = !!job && (state.view === 'processing' || state.view === 'resuming'
+    || (state.snapshot && (state.snapshot.state === 'queued' || state.snapshot.state === 'processing')));
+  if (live) {
+    try {
+      fetch(withToken(apiUrl(`jobs/${encodeURIComponent(job.id)}/cancel`)), { method: 'POST', keepalive: true, cache: 'no-store' }).catch(() => {});
+    } catch (_e) { /* ignore */ }
+  }
+  newUpload();
+}
+
+async function copyEmail() {
+  let ok = false;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(CONTACT_EMAIL);
+      ok = true;
+    }
+  } catch (_e) { ok = false; }
+  if (!ok) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = CONTACT_EMAIL;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '-1000px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      ta.setSelectionRange(0, CONTACT_EMAIL.length);
+      ok = document.execCommand('copy');
+      ta.remove();
+    } catch (_e) { ok = false; }
+  }
+  if (ok) showToast(`Email address copied — ${CONTACT_EMAIL}`, { type: 'success' });
+  else showToast(`Couldn’t copy automatically. The address is ${CONTACT_EMAIL}`, { type: 'error', duration: 7000 });
+}
+
 function renderResume() {
   stopAllTimers();
   state.view = 'resuming';
@@ -1525,7 +1624,7 @@ function renderResume() {
   overlayEl.innerHTML = '';
   viewEl.inert = false;
   viewEl.innerHTML = `<div class="cl-page cl-page-plain">
-    ${simpleNavHTML('new-upload', `${icon('plus', 15)} <span>New upload</span>`, false)}
+    ${simpleNavHTML()}
     <main class="cl-plain-main cl-wrap" id="cl-main">
       <section class="cl-plain-card cl-resume-card" role="status" aria-live="polite">
         <span class="cl-spinner cl-spinner-lg" aria-hidden="true"></span>
@@ -1594,17 +1693,20 @@ function statNum(key, fallback = 0) {
 
 function reviewHeaderHTML() {
   const snap = state.snapshot || {};
+  const isImages = snap.kind === 'images';
+  const totalSrc = Number(snap.pages_total) || 0;
+  const unit = isImages ? 'image' : 'page';
   return `<header class="cl-review-bar">
     <div class="cl-review-bar-in">
-      <span class="cl-brand cl-brand-static">${brandMark(32)}<span class="cl-brand-text cl-brand-text-compact"><span class="cl-brand-name">CUTLINE</span><span class="cl-brand-sub">PANEL STUDIO</span></span></span>
+      <button type="button" class="cl-brand cl-brand-btn" data-action="go-home" aria-label="PanelCut — back to home">${brandMark(32)}<span class="cl-brand-text cl-brand-text-compact"><span class="cl-brand-name">PANELCUT</span><span class="cl-brand-sub">STUDIO</span></span></button>
       <span class="cl-review-divider" aria-hidden="true"></span>
       <div class="cl-review-file">
         <span class="cl-review-name" title="${esc(snap.name || 'chapter')}">${esc(snap.name || 'chapter')}</span>
-        <span class="cl-mono cl-review-sub">${snap.pages_total || 0} pages · q95 export</span>
+        <span class="cl-mono cl-review-sub">${NUM.format(totalSrc)} ${unit}${totalSrc === 1 ? '' : 's'} · q95 export</span>
       </div>
       <div class="cl-review-actions">
         <span class="cl-saved-chip" id="cl-saved-chip" aria-live="polite">${icon('check', 13)} <span>All changes saved</span></span>
-        <button type="button" class="cl-btn cl-btn-small cl-btn-ghost cl-new-btn" data-action="new-upload" aria-label="Start a new upload">${icon('plus', 15)} <span class="cl-btn-label">New upload</span></button>
+        <button type="button" class="cl-btn cl-btn-small cl-btn-ghost cl-home-btn" data-action="go-home" data-testid="home-btn" aria-label="Home — back to the upload page" title="Back to home">${icon('home', 15)} <span class="cl-btn-label">Home</span></button>
         <button type="button" class="cl-btn cl-btn-small cl-btn-primary cl-zip-btn" data-action="download-zip" id="cl-download-btn" data-testid="download-btn">${icon('download', 16)} <span id="cl-download-label">Download ZIP</span></button>
       </div>
     </div>
@@ -1614,6 +1716,7 @@ function reviewHeaderHTML() {
 function railHTML() {
   const s = state.stats;
   const ttl = state.cfg.ttlMinutes || 45;
+  const sourceWord = state.snapshot && state.snapshot.kind === 'images' ? 'Images read' : 'Pages read';
   return `<aside class="cl-rail" aria-label="Chapter summary and filters">
     <section class="cl-rail-card cl-summary">
       <p class="cl-kicker">Chapter summary</p>
@@ -1621,7 +1724,7 @@ function railHTML() {
       <p class="cl-summary-file" title="${esc((state.snapshot && state.snapshot.name) || '')}">${esc((state.snapshot && state.snapshot.name) || 'chapter')}</p>
       <dl class="cl-stat-list">
         <div><dt>Extracted</dt><dd id="cl-stat-total">${statNum('panels_total')}</dd></div>
-        <div><dt>Pages read</dt><dd>${statNum('pages')}</dd></div>
+        <div><dt>${sourceWord}</dt><dd>${statNum('pages')}</dd></div>
         <div><dt>Bubbles / text dropped</dt><dd>${statNum('dropped_text')}</dd></div>
         <div><dt>Filler bands dropped</dt><dd>${statNum('dropped_filler')}</dd></div>
         <div><dt>Scenes stitched</dt><dd>${statNum('merged_scenes')}</dd></div>
@@ -1642,7 +1745,7 @@ function railHTML() {
         <li>${icon('trash', 15)} <span>Trash removes instantly — Undo stays for 7 seconds.</span></li>
         <li>${icon('download', 15)} <span>ZIP holds full-quality JPEGs (q95) plus manifest.json.</span></li>
       </ul>
-      <p class="cl-rail-expiry">${icon('clock', 14)} <span>Session deletes after ${ttl} min idle</span></p>
+      <p class="cl-rail-expiry">${icon('clock', 14)} <span>Files auto-delete after ${ttl} min idle</span></p>
     </section>
   </aside>`;
 }
@@ -1819,8 +1922,7 @@ function syncCardInDom(panel) {
 }
 
 function scrollToFeedTop() {
-  const el = root.querySelector('#cl-feed-main');
-  if (el) el.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+  scrollRootToEl(root.querySelector('#cl-feed-main'), { block: 'start' });
 }
 
 function changeFilter(filter) {
@@ -2023,7 +2125,7 @@ async function downloadZip() {
     } else {
       blob = await res.blob();
     }
-    const name = filenameFromDisposition(res.headers.get('content-disposition'), (state.snapshot && state.snapshot.download_name) || 'cutline_panels.zip');
+    const name = filenameFromDisposition(res.headers.get('content-disposition'), (state.snapshot && state.snapshot.download_name) || 'panelcut_panels.zip');
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -2446,9 +2548,53 @@ async function cropApply() {
 /* ------------------------------------------------------------------ */
 /* event handling                                                      */
 /* ------------------------------------------------------------------ */
-function scrollToSel(sel) {
-  const el = root.querySelector(sel);
-  if (el) el.scrollIntoView({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
+/* Self-heal: the Streamlit wrappers around #cl-app must never hold a scroll
+   offset (this is what used to shift the app up and leave a blank block below
+   after in-page navigation). #cl-app is the only scroll container. */
+function resetOuterScroll() {
+  try {
+    const sels = ['#root', '.stApp', '[data-testid="stAppViewContainer"]', '[data-testid="stMain"]',
+      '.stMainBlockContainer', '.block-container', '[data-testid="stElementContainer"]'];
+    for (const sel of sels) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (el.scrollTop) el.scrollTop = 0;
+        if (el.scrollLeft) el.scrollLeft = 0;
+      }
+    }
+    if (window.scrollX || window.scrollY) window.scrollTo(0, 0);
+  } catch (_e) { /* ignore */ }
+}
+
+/* Scroll ONLY #cl-app so a target element lands below the sticky header.
+   Never use element.scrollIntoView() here: it also scrolls ancestor elements
+   (Streamlit's overflow-hidden shells), which breaks the full-viewport shell. */
+function scrollRootToEl(el, opts) {
+  if (!el) return;
+  resetOuterScroll();
+  const mode = (opts && opts.block) || 'start';
+  const rootRect = root.getBoundingClientRect();
+  const elRect = el.getBoundingClientRect();
+  const top = (elRect.top - rootRect.top) + root.scrollTop;
+  const viewH = root.clientHeight;
+  const header = root.querySelector('.cl-nav, .cl-review-bar');
+  let headerH = 0;
+  if (header) {
+    const pos = getComputedStyle(header).position;
+    if (pos === 'sticky' || pos === 'fixed') headerH = header.getBoundingClientRect().height;
+  }
+  let target;
+  if (mode === 'center') {
+    target = top - headerH - Math.max(12, (viewH - headerH - elRect.height) / 2);
+  } else {
+    target = top - headerH - 10;
+  }
+  const max = Math.max(0, root.scrollHeight - viewH);
+  target = Math.max(0, Math.min(max, Math.round(target)));
+  root.scrollTo({ top: target, behavior: reducedMotion() ? 'auto' : 'smooth' });
+}
+
+function scrollToSel(sel, opts) {
+  scrollRootToEl(root.querySelector(sel), opts);
 }
 
 function onRootClick(e) {
@@ -2462,7 +2608,11 @@ function onRootClick(e) {
   const action = target.dataset.action;
   if (action === 'scroll-top') { e.preventDefault(); root.scrollTo({ top: 0, behavior: reducedMotion() ? 'auto' : 'smooth' }); return; }
   if (action === 'scroll-how') { e.preventDefault(); scrollToSel('#cl-how'); return; }
-  if (action === 'scroll-limits') { e.preventDefault(); scrollToSel('#cl-limits'); return; }
+  if (action === 'scroll-what') { e.preventDefault(); scrollToSel('#cl-what'); return; }
+  if (action === 'scroll-bulk') { e.preventDefault(); scrollToSel('#cl-bulk'); return; }
+  if (action === 'scroll-limits') { e.preventDefault(); scrollToSel('#cl-what'); return; }
+  if (action === 'copy-email') { copyEmail(); return; }
+  if (action === 'go-home') { goHome(); return; }
   if (action === 'skip-main') { e.preventDefault(); const m = root.querySelector('#cl-main'); if (m) { m.setAttribute('tabindex', '-1'); m.focus({ preventScroll: true }); } return; }
   if (action === 'focus-upload') {
     scrollToSel('#cl-upload');
@@ -2652,7 +2802,7 @@ function onRootScroll() { /* reserved */ }
 /* ------------------------------------------------------------------ */
 function applyConfig() {
   const defaults = {
-    version: '1.0.0', maxUploadMb: 15, maxUploadBytes: 15 * 1024 * 1024, maxPdfPages: 40,
+    version: '1.1.0', maxUploadMb: 15, maxUploadBytes: 15 * 1024 * 1024, maxPdfPages: 40,
     maxImages: 10, queueCapacity: 6, ttlMinutes: 45, maxImagePixels: 36_000_000,
   };
   state.cfg = Object.assign(defaults, (compData && compData.config) || {});
@@ -2661,6 +2811,7 @@ function applyConfig() {
 function init() {
   root = parentEl.querySelector('#cl-app');
   if (!root) return;
+  resetOuterScroll();
   viewEl = root.querySelector('#cl-view');
   overlayEl = root.querySelector('#cl-overlay');
   toastEl = root.querySelector('#cl-toasts');
@@ -2735,18 +2886,18 @@ export default function (component) {
   // Streamlit re-runs the default export whenever data/theme changes. If the
   // previous mount is still live, keep the active session (upload, poll, crop
   // editor) untouched and only refresh configuration.
-  if (parentElement.__cutlineCleanup && root && root.isConnected && parentElement.contains(root)) {
+  if (parentElement.__panelcutCleanup && root && root.isConnected && parentElement.contains(root)) {
     applyConfig();
-    return parentElement.__cutlineCleanup;
+    return parentElement.__panelcutCleanup;
   }
-  if (parentElement.__cutlineCleanup) {
-    try { parentElement.__cutlineCleanup(); } catch (_e) { /* ignore */ }
+  if (parentElement.__panelcutCleanup) {
+    try { parentElement.__panelcutCleanup(); } catch (_e) { /* ignore */ }
   }
   init();
   const myCleanup = () => {
     cleanup();
-    if (parentElement.__cutlineCleanup === myCleanup) delete parentElement.__cutlineCleanup;
+    if (parentElement.__panelcutCleanup === myCleanup) delete parentElement.__panelcutCleanup;
   };
-  parentElement.__cutlineCleanup = myCleanup;
+  parentElement.__panelcutCleanup = myCleanup;
   return myCleanup;
 }

@@ -12,12 +12,12 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import config
+from . import config, feedback
 from .errors import ApiError, ValidationError
 from .jobs import JobManager, get_manager
 from .validation import stage_upload
 
-logger = logging.getLogger("cutline.routes")
+logger = logging.getLogger("panelcut.routes")
 
 
 def _json(body: Any, status_code: int = 200, headers: dict[str, str] | None = None) -> JSONResponse:
@@ -176,6 +176,49 @@ def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list
         except ApiError as exc:
             return _error_response(exc)
 
+    async def duplicate_panel(request: Request) -> Response:
+        mgr = manager_getter()
+        try:
+            token = _require_token(request)
+            result = await run_in_threadpool(
+                mgr.duplicate_panel, request.path_params["job_id"], token,
+                request.path_params["panel_id"])
+            return _json(result)
+        except ApiError as exc:
+            return _error_response(exc)
+        except Exception:
+            logger.exception("duplicate_panel failed")
+            return _json({"error": {"code": "internal_error", "message": "Could not duplicate that panel."}}, 500)
+
+    async def submit_feedback(request: Request) -> Response:
+        mgr = manager_getter()
+        try:
+            token = _require_token(request)
+            if not config.feedback_enabled():
+                raise ApiError(
+                    "Feedback is switched off on this deployment. Email ayandeep76@gmail.com instead.",
+                    code="feedback_unavailable", status_code=503)
+            try:
+                payload = await request.json()
+            except Exception as exc:
+                raise ValidationError("Send valid JSON with your feedback.", code="bad_feedback") from exc
+            note = await run_in_threadpool(
+                mgr.prepare_feedback, request.path_params["job_id"], token, payload)
+            try:
+                await run_in_threadpool(feedback.deliver, note)
+            except feedback.FeedbackDeliveryError:
+                # Never log the message contents - only the category.
+                logger.warning("feedback delivery failed (category=%s)", note.get("category", "other"))
+                raise ApiError(
+                    "Couldn’t send that just now. Email ayandeep76@gmail.com directly and it won’t get lost.",
+                    code="feedback_failed", status_code=502)
+            return _json({"ok": True})
+        except ApiError as exc:
+            return _error_response(exc)
+        except Exception:
+            logger.exception("submit_feedback failed")
+            return _json({"error": {"code": "internal_error", "message": "Could not send feedback right now."}}, 500)
+
     async def export_zip(request: Request) -> Response:
         mgr = manager_getter()
         try:
@@ -201,7 +244,9 @@ def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list
         Route("/api/jobs/{job_id}/panels/restore-all", restore_all, methods=["POST"]),
         Route("/api/jobs/{job_id}/panels/{panel_id}/preview", panel_preview, methods=["GET"]),
         Route("/api/jobs/{job_id}/panels/{panel_id}/source", panel_source, methods=["GET"]),
+        Route("/api/jobs/{job_id}/panels/{panel_id}/duplicate", duplicate_panel, methods=["POST"]),
         Route("/api/jobs/{job_id}/panels/{panel_id}", patch_panel, methods=["PATCH"]),
+        Route("/api/jobs/{job_id}/feedback", submit_feedback, methods=["POST"]),
         Route("/api/jobs/{job_id}/export.zip", export_zip, methods=["GET"]),
         Route("/api/jobs/{job_id}/cancel", cancel_job, methods=["POST"]),
         Route("/api/jobs/{job_id}", get_job, methods=["GET"]),

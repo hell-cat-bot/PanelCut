@@ -17,9 +17,9 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fixtures  # noqa: E402
-from cutline import config  # noqa: E402
-from cutline.errors import ValidationError  # noqa: E402
-from cutline.validation import options_from_form, sanitize_display_name, stage_upload  # noqa: E402
+from panelcut import config  # noqa: E402
+from panelcut.errors import ValidationError  # noqa: E402
+from panelcut.validation import options_from_form, sanitize_display_name, stage_upload  # noqa: E402
 
 
 def upload(name: str, data: bytes) -> UploadFile:

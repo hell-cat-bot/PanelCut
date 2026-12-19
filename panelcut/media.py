@@ -1,4 +1,4 @@
-"""Media transformations for Cutline jobs: previews, crops, lossless masters, ZIP export."""
+"""Media transformations for PanelCut jobs: previews, crops, lossless masters, ZIP export."""
 
 from __future__ import annotations
 
@@ -172,7 +172,7 @@ def build_preview(job_dir: Path, panel: Any) -> Path:
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     data = render_panel_jpeg(
-        job_dir, panel["file"], int(panel.get("rotation", 0)), panel["crop"],
+        job_dir, panel.get("master") or panel["file"], int(panel.get("rotation", 0)), panel["crop"],
         max_dim=config.PREVIEW_MAX_DIM, quality=config.PREVIEW_QUALITY,
     )
     tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
@@ -201,7 +201,7 @@ def build_full_preview(job_dir: Path, panel: Any, rotation: int) -> Path:
         return dest
     dest.parent.mkdir(parents=True, exist_ok=True)
     data = render_panel_jpeg(
-        job_dir, panel["file"], rot, FULL_CROP,
+        job_dir, panel.get("master") or panel["file"], rot, FULL_CROP,
         max_dim=config.PREVIEW_MAX_DIM, quality=config.PREVIEW_QUALITY,
     )
     tmp = dest.with_name(f".{dest.name}.{os.getpid()}.tmp")
@@ -213,7 +213,7 @@ def build_full_preview(job_dir: Path, panel: Any, rotation: int) -> Path:
 def build_export_panel_bytes(job_dir: Path, panel: Any) -> bytes:
     """Full-quality JPEG q95 encoded exactly once from the lossless PNG master."""
     return render_panel_jpeg(
-        job_dir, panel["file"], int(panel.get("rotation", 0)), panel["crop"],
+        job_dir, panel.get("master") or panel["file"], int(panel.get("rotation", 0)), panel["crop"],
         max_dim=None, quality=config.EXPORT_QUALITY,
     )
 

@@ -1,4 +1,4 @@
-"""Cutline E2E browser QA — images flow, crop editor, undo, ZIP, resume, PDF smoke."""
+"""PanelCut E2E browser QA — images flow, crop editor, undo, ZIP, resume, PDF smoke."""
 import io
 import json
 import re
@@ -13,11 +13,11 @@ from pathlib import Path
 from PIL import Image
 from playwright.sync_api import sync_playwright, expect
 
-QA = Path(os.environ.get("CUTLINE_QA_DIR") or (Path(__file__).resolve().parent / "_qa"))
+QA = Path((os.environ.get("PANELCUT_QA_DIR") or os.environ.get("CUTLINE_QA_DIR")) or (Path(__file__).resolve().parent / "_qa"))
 QA.mkdir(parents=True, exist_ok=True)
 SHOTS = QA / "shots"
 SHOTS.mkdir(exist_ok=True)
-URL = os.environ.get("CUTLINE_URL", "http://localhost:8501")
+URL = (os.environ.get("PANELCUT_URL") or os.environ.get("CUTLINE_URL") or "http://localhost:8501")
 
 FIND_JS = """
 window.__clFind = () => {
@@ -372,6 +372,7 @@ def main():
         zpath = QA / "downloaded.zip"
         dl.save_as(str(zpath))
         print("download suggested filename:", dl.suggested_filename, "size:", zpath.stat().st_size)
+        assert dl.suggested_filename.startswith("panelcut_") and dl.suggested_filename.endswith(".zip"), dl.suggested_filename
         expect(page.locator(".cl-toast")).to_contain_text("ZIP ready", timeout=5000)
         with zipfile.ZipFile(zpath) as zf:
             names = zf.namelist()
@@ -437,11 +438,11 @@ def main():
         expect(dlb).to_be_enabled(timeout=3000)
         print("after restore-all kept:", page.locator("#cl-kept-big").inner_text(), "label:", page.locator("#cl-download-label").inner_text())
 
-        # ------------------------------------------------------------ K. new upload clears URL
-        step("K. new upload")
-        page.locator(".cl-new-btn").click()
+        # ------------------------------------------------------------ K. home button clears URL
+        step("K. home button from review")
+        page.locator(".cl-review-bar [data-testid=home-btn]").click()
         expect(page.locator("[data-testid=dropzone]")).to_be_visible(timeout=5000)
-        print("url after new upload:", page.url)
+        print("url after home:", page.url)
         assert "job=" not in page.url and "token=" not in page.url
 
         # ------------------------------------------------------------ L. PDF flow

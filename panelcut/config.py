@@ -1,4 +1,4 @@
-"""Cutline web-app configuration: limits, paths and ETA tuning."""
+"""PanelCut configuration: limits, paths and ETA tuning."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import os
 import tempfile
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 # ---- Upload / compute limits (authoritative, enforced server-side) --------
 MAX_UPLOAD_MB = 15
@@ -43,7 +43,11 @@ PNG_COMPRESSION = 2
 # ---- ETA model (seconds per megapixel of planned page pixels) --------------
 # Calibrated on synthetic fixtures and adjusted conservatively for shared
 # Community Cloud CPUs (see handoff.md).  The manager adapts to real timings.
-SPEED_PRIOR_S_PER_MP = float(os.environ.get("CUTLINE_SPEED_PRIOR", "0.42"))
+SPEED_PRIOR_S_PER_MP = float(
+    os.environ.get("PANELCUT_SPEED_PRIOR")
+    or os.environ.get("CUTLINE_SPEED_PRIOR")
+    or "0.42"
+)
 SPEED_MIN_S_PER_MP = 0.03
 SPEED_MAX_S_PER_MP = 6.0
 FINALIZE_BASE_SECONDS = 0.7
@@ -53,6 +57,34 @@ MAX_EXPECTED_PANELS = 40
 FINALIZE_QUEUE_SLACK_SECONDS = 0.8  # unknown panel count while a job is still queued
 SPEED_BLEND_MIN_MP = 6.0            # own-job measurements start mattering here
 SPEED_EMA_ALPHA = 0.30
+
+# ---- Feedback (anonymous, forwarded to the maker's inbox) ------------------
+# Default delivery: FormSubmit's AJAX endpoint emails each submission to the
+# maker's inbox (activate the address once via the confirmation email it sends
+# on the first submission).  Override with PANELCUT_FEEDBACK_WEBHOOK to use a
+# Formspree/FormSubmit/Zapier-style JSON webhook, or set it to "off" to disable
+# the feedback prompt.  Nothing is stored on the server.
+FEEDBACK_WEBHOOK_DEFAULT = "https://formsubmit.co/ajax/ayandeep76@gmail.com"
+FEEDBACK_MAX_CHARS = 1200
+FEEDBACK_RATE_LIMIT = 3                 # submissions ...
+FEEDBACK_RATE_WINDOW_SECONDS = 600      # ... per job per 10 minutes
+FEEDBACK_CATEGORIES = ("feature", "improve", "bug", "other")
+
+
+def get_feedback_webhook() -> str:
+    """Delivery URL for feedback, or "" when feedback is switched off."""
+    raw = os.environ.get("PANELCUT_FEEDBACK_WEBHOOK")
+    if raw is None:
+        return FEEDBACK_WEBHOOK_DEFAULT
+    val = raw.strip()
+    if val.lower() in ("", "off", "none", "false", "0", "disabled"):
+        return ""
+    return val
+
+
+def feedback_enabled() -> bool:
+    return bool(get_feedback_webhook())
+
 
 # ---- Filesystem ------------------------------------------------------------
 ASSETS_DIR = Path(__file__).resolve().parent / "assets"
@@ -68,8 +100,8 @@ FONT_NAMES = {
 
 def get_data_dir() -> Path:
     """Runtime data directory.  Always ephemeral OS temp storage by default."""
-    override = os.environ.get("CUTLINE_DATA_DIR")
-    base = Path(override) if override else Path(tempfile.gettempdir()) / "cutline_jobs"
+    override = os.environ.get("PANELCUT_DATA_DIR") or os.environ.get("CUTLINE_DATA_DIR")
+    base = Path(override) if override else Path(tempfile.gettempdir()) / "panelcut_jobs"
     return base
 
 
@@ -87,4 +119,6 @@ def public_config() -> dict:
         "maxImagePixels": MAX_IMAGE_PIXELS,
         "maxTotalImagePixels": MAX_TOTAL_IMAGE_PIXELS,
         "ttlMinutes": JOB_IDLE_TTL_SECONDS // 60,
+        "feedbackEnabled": feedback_enabled(),
+        "feedbackMaxChars": FEEDBACK_MAX_CHARS,
     }

@@ -1,4 +1,4 @@
-"""In-process job queue + worker for Cutline on Streamlit Community Cloud Free.
+"""In-process job queue + worker for PanelCut on Streamlit Community Cloud Free.
 
 One daemon worker processes one job at a time (protecting the 2-core / 2.7 GB
 container); up to ``queue_capacity`` jobs wait in FIFO order.  Job state lives
@@ -8,6 +8,7 @@ expired jobs and their files.
 
 from __future__ import annotations
 
+import copy
 import ctypes
 import gc
 import hmac
@@ -50,7 +51,7 @@ except ImportError:  # package import
     from manhwa_extractor.pipeline import ExtractionCancelled, Options, extract_sequence
     from manhwa_extractor.pdf_source import iter_pages
 
-logger = logging.getLogger("cutline.jobs")
+logger = logging.getLogger("panelcut.jobs")
 
 TERMINAL_STATES = ("completed", "failed", "cancelled")
 
@@ -120,6 +121,12 @@ class PanelState:
     rotation: int = 0
     deleted: bool = False
     rev: int = 0
+    # Logical name of the PNG master this panel renders from.  Normally equal to
+    # ``file``; duplicates point at the same master while owning a unique export
+    # name (``<base>_1.jpg``, ``<base>_2.jpg`` ...).
+    master: str = ""
+    copy_base: str | None = None
+    copy_no: int | None = None
 
     def is_edited(self) -> bool:
         return self.rotation % 360 != 0 or not media.is_full_crop(self.crop)
@@ -128,6 +135,7 @@ class PanelState:
         return {
             "id": self.id,
             "file": self.file,
+            "master": self.master or self.file,
             "page": self.page,
             "panel": self.panel,
             "bbox": list(self.bbox),
@@ -143,6 +151,7 @@ class PanelState:
             "deleted": self.deleted,
             "rev": self.rev,
             "edited": self.is_edited(),
+            "copy": self.copy_no,
         }
 
 
@@ -230,10 +239,11 @@ class JobManager:
 
         self.speed_s_per_mp = _clamp(float(speed_prior), config.SPEED_MIN_S_PER_MP, config.SPEED_MAX_S_PER_MP)
         self.completed_jobs_seen = 0
+        self._feedback_hits: dict[str, list[float]] = {}
 
         self._stop = threading.Event()
-        self._worker = threading.Thread(target=self._worker_loop, name="cutline-worker", daemon=True)
-        self._janitor = threading.Thread(target=self._janitor_loop, name="cutline-janitor", daemon=True)
+        self._worker = threading.Thread(target=self._worker_loop, name="panelcut-worker", daemon=True)
+        self._janitor = threading.Thread(target=self._janitor_loop, name="panelcut-janitor", daemon=True)
 
         self._cleanup_orphans()
         if start_threads:
@@ -468,7 +478,7 @@ class JobManager:
         now = _now()
         job_id = uuid.uuid4().hex[:16]
         token = secrets.token_urlsafe(32)
-        export_filename = f"cutline_{_safe_stem(staged.name)}.zip"
+        export_filename = f"panelcut_{_safe_stem(staged.name)}.zip"
         plan_units = [max(1.0, float(p["pixels"])) / 1_000_000.0 for p in staged.plans]
         work_units = float(sum(plan_units))
         with self.cv:
@@ -489,8 +499,9 @@ class JobManager:
                 eta = self._busy_eta_locked(now) + own_est
                 shutil.rmtree(staged.dir, ignore_errors=True)
                 raise BusyError(
-                    f"Server busy — all {self.queue_capacity} queue spots are taken. "
-                    "Your files are still here; try again when the queue clears.",
+                    "PanelCut is handling a full queue right now — all "
+                    f"{self.queue_capacity} waiting spots are taken. "
+                    "Your files are still here; try again in a moment.",
                     eta,
                 )
             dest = self.jobs_dir / job_id
@@ -670,6 +681,111 @@ class JobManager:
                 "stats": self._dynamic_stats_locked(job),
             }
 
+    def duplicate_panel(self, job_id: str, token: str | None, panel_id: Any) -> dict[str, Any]:
+        """Insert an identical copy right after the source panel.
+
+        The copy renders from the same lossless PNG master but gets its own
+        export name and edit state.  The first time a panel is duplicated the
+        group is numbered ``<base>_1`` (the source), ``<base>_2`` (first copy),
+        ``<base>_3`` ... so every file in the ZIP stays unique.
+        """
+        now = _now()
+        with self.cv:
+            job = self._auth_locked(job_id, token)
+            job.last_access = now
+            if job.state != "completed":
+                raise ApiError("This job isn’t ready for editing yet.", code="not_ready", status_code=409)
+            src = self._find_panel_locked(job, panel_id)
+            if src.deleted:
+                raise ApiError("Restore this panel before duplicating it.", code="panel_deleted", status_code=409)
+            master = src.master or src.file
+            base = Path(master).stem
+            src.master = master
+            if src.copy_base is None:
+                src.copy_base = base
+                src.copy_no = 1
+                src.file = f"{base}_1.jpg"
+            group = [p for p in job.panels if p.copy_base == base]
+            new_no = max((p.copy_no or 0) for p in group) + 1
+            used = {p.file for p in job.panels}
+            while f"{base}_{new_no}.jpg" in used or new_no in {p.copy_no for p in group}:
+                new_no += 1
+            new_panel = PanelState(
+                id=max((p.id for p in job.panels), default=0) + 1,
+                file=f"{base}_{new_no}.jpg",
+                master=master,
+                page=src.page,
+                panel=src.panel,
+                bbox=list(src.bbox),
+                orig_width=src.orig_width,
+                orig_height=src.orig_height,
+                width=src.width,
+                height=src.height,
+                merged=src.merged,
+                segments=copy.deepcopy(src.segments),
+                reason=src.reason,
+                crop=dict(src.crop),
+                rotation=src.rotation,
+                deleted=False,
+                rev=0,
+                copy_base=base,
+                copy_no=new_no,
+            )
+            job.panels.insert(job.panels.index(src) + 1, new_panel)
+            job.rev += 1
+            job.updated_at = now
+            return {
+                "panels": [p.to_dict() for p in job.panels],
+                "new_panel_id": new_panel.id,
+                "rev": job.rev,
+                "stats": self._dynamic_stats_locked(job),
+            }
+
+    def prepare_feedback(self, job_id: str, token: str | None, payload: Any) -> dict[str, Any]:
+        """Validate + rate-limit an anonymous feedback note tied to a finished job."""
+        if not isinstance(payload, dict):
+            raise ValidationError("Send a JSON object with your feedback.", code="bad_feedback")
+        raw_cat = payload.get("category", "other")
+        if not isinstance(raw_cat, str) or raw_cat not in config.FEEDBACK_CATEGORIES:
+            raise ValidationError("Choose a feedback category.", code="bad_feedback")
+        raw_msg = payload.get("message", "")
+        if not isinstance(raw_msg, str):
+            raise ValidationError("Feedback must be text.", code="bad_feedback")
+        text = raw_msg.replace("\r\n", "\n").replace("\r", "\n")
+        text = "".join(ch for ch in text if ch in ("\n", "\t") or ord(ch) >= 32)
+        text = "\n".join(line.rstrip() for line in text.split("\n"))
+        text = re.sub(r"\n{4,}", "\n\n\n", text).strip()
+        if len(text) < 4:
+            raise ValidationError("Write a little more so the feedback is useful (at least 4 characters).", code="bad_feedback")
+        if len(text) > config.FEEDBACK_MAX_CHARS:
+            raise ValidationError(
+                f"Feedback is limited to {config.FEEDBACK_MAX_CHARS} characters. Trim it a little and try again.",
+                code="bad_feedback",
+            )
+        now = _now()
+        with self.cv:
+            job = self._auth_locked(job_id, token)
+            job.last_access = now
+            if job.state != "completed":
+                raise ApiError("Feedback opens once your chapter has been cut.", code="not_ready", status_code=409)
+            hits = [t for t in self._feedback_hits.get(job.id, []) if now - t < config.FEEDBACK_RATE_WINDOW_SECONDS]
+            if len(hits) >= config.FEEDBACK_RATE_LIMIT:
+                raise ApiError(
+                    "You’ve sent a few notes already — give it a few minutes before sending more.",
+                    code="feedback_rate_limited",
+                    status_code=429,
+                )
+            hits.append(now)
+            self._feedback_hits[job.id] = hits
+            if len(self._feedback_hits) > 64:
+                for jid in list(self._feedback_hits):
+                    live = [t for t in self._feedback_hits[jid] if now - t < config.FEEDBACK_RATE_WINDOW_SECONDS]
+                    if live:
+                        self._feedback_hits[jid] = live
+                    else:
+                        self._feedback_hits.pop(jid, None)
+        return {"category": raw_cat, "message": text}
+
     def restore_all(self, job_id: str, token: str | None) -> dict[str, Any]:
         now = _now()
         with self.cv:
@@ -699,7 +815,7 @@ class JobManager:
             if job.state != "completed" or not job.dir_exists:
                 raise JobNotFound()
             panel = self._find_panel_locked(job, panel_id)
-            path = media.original_path(job.dir, panel.file)
+            path = media.original_path(job.dir, panel.master or panel.file)
             return path, panel.file
 
     def _zip_manifest_locked(self, job: Job, panels: list[dict[str, Any]]) -> dict[str, Any]:
@@ -756,7 +872,7 @@ class JobManager:
                     panels = [p.to_dict() for p in job.panels]
                     if not any(not p["deleted"] for p in panels):
                         raise EmptyExportError()
-                    target = job.dir / "export" / f"cutline_{job.id}_r{rev}.zip"
+                    target = job.dir / "export" / f"panelcut_{job.id}_r{rev}.zip"
                     if job.zip_rev == rev and target.exists() and target.stat().st_size > 0:
                         return target, filename
                     manifest = self._zip_manifest_locked(job, panels)
@@ -768,7 +884,7 @@ class JobManager:
                         job.zip_path = target
                         job.updated_at = _now()
                         # remove old zip revisions
-                        for old in (job.dir / "export").glob(f"cutline_{job.id}_r*.zip"):
+                        for old in (job.dir / "export").glob(f"panelcut_{job.id}_r*.zip"):
                             if old.name != target.name:
                                 try:
                                     old.unlink()
@@ -1012,6 +1128,7 @@ class JobManager:
         completed.sort(key=lambda j: (j.completed_at or 0.0, j.created_at))
         for victim in completed[: len(completed) - self.max_completed_jobs]:
             self.jobs.pop(victim.id, None)
+            self._feedback_hits.pop(victim.id, None)
             if victim.dir_exists:
                 shutil.rmtree(victim.dir, ignore_errors=True)
                 victim.dir_exists = False
@@ -1036,6 +1153,7 @@ class JobManager:
                 if idle > self.job_idle_ttl or too_old:
                     victims.append(job)
                     self.jobs.pop(job_id, None)
+                    self._feedback_hits.pop(job_id, None)
             if victims:
                 self.cv.notify_all()
         for job in victims:

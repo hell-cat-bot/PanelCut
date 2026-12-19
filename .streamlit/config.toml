@@ -1,13 +1,16 @@
 [server]
 headless = true
 # Streamlit's own cap sits above our 15 MiB application cap (enforced in the
-# API middleware at 16 MiB request body) so oversized uploads get Cutline's
+# API middleware at 16 MiB request body) so oversized uploads get PanelCut's
 # friendly error envelope instead of Streamlit's generic page.
 maxUploadSize = 20
 fileWatcherType = "none"
 runOnSave = false
 
 [browser]
+# Streamlit's own anonymous library telemetry (feature/command usage, Streamlit & Python
+# version - never app files, panels, or user content). Kept off so the app makes zero
+# third-party requests at runtime; enabling it gives the app owner no analytics either.
 gatherUsageStats = false
 
 [client]

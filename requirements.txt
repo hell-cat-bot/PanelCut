@@ -4,6 +4,6 @@ opencv-python-headless>=4.10
 pymupdf>=1.24
 Pillow>=10.0
 
-# Cutline Studio web app (Streamlit Community Cloud entrypoint: streamlit_app.py)
+# PanelCut web app (Streamlit Community Cloud entrypoint: streamlit_app.py)
 streamlit==1.66.1
 python-multipart>=0.0.9

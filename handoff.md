@@ -1,8 +1,10 @@
-# Cutline Studio — Handoff & Build Log
+# PanelCut — Handoff & Build Log
 
-> Working name: **Cutline Studio** (repo/package stays `manhwa_extractor`; the web product is
-> branded **Cutline**). This file is the source of truth for what the web deployment is, what
-> has been done, what comes next, and why the major choices were made.
+> Product name: **PanelCut** (v1.1.0, 2026-12-19). The web product was renamed from its working
+> title **Cutline Studio** → **PanelCut**, and the web-layer package was renamed
+> `cutline/` → `panelcut/`. M0–M5 below record the original build and keep the working name
+> where it is historical; §10 documents the v1.1 rebrand, home navigation, product copy and
+> landing redesign, and §9 lists current paths. The repo/CLI package stays `manhwa_extractor`.
 
 ---
 
@@ -11,13 +13,14 @@
 | Field | Value |
 |---|---|
 | Date | 2026-12-19 |
-| Phase | **M1–M5 complete locally; ready to deploy** |
-| Current milestone | All milestones done in local QA — 22 pytest tests + 2 Playwright browser suites passing, perf/a11y/responsive measured |
-| Next milestone | Push repo to GitHub → deploy on Streamlit Community Cloud Free → verify `st.App` `/api/*` routes + CCv2 on the real host |
+| Phase | **v1.1 PanelCut complete locally; ready to commit + deploy** |
+| Current milestone | Original M1–M5 build + v1.1 rebrand/landing pass done; 22 pytest tests + 2 Playwright browser suites passing |
+| Next milestone | Commit + push → deploy/refresh on Streamlit Community Cloud Free → verify `st.App` `/api/*` routes + CCv2 + favicon on the real host |
 | Target host | Streamlit Community Cloud **Free** |
 | Entrypoint | `streamlit_app.py` (`st.App` ASGI wrapper around `ui_app.py`) |
 | Local run command | `streamlit run streamlit_app.py` |
 | Deploy files | `requirements.txt` (pinned Streamlit 1.66.1 + Pillow + python-multipart), `.streamlit/config.toml`, `.gitignore`; **no `packages.txt`, no secrets** |
+| Web layer | `panelcut/` (config, errors, validation, media, jobs, routes, `assets/`) |
 
 ---
 
@@ -340,6 +343,12 @@ Responses send `Cache-Control: no-store` (JSON/zip) or private cache for version
 | D11 | 2026-12-19 | `media.crop_bounds(w, h, crop)` is the single source of truth for the pixel box; `_render_bgr` and `output_dims` both call it | Fixes an off-by-one rounding mismatch so panel/manifest dimensions always equal exported JPEG dimensions. |
 | D12 | 2026-12-19 | PDF page-count / validity is checked server-side at submit; the 422 text appears as a landing banner and the files stay queued (dismiss/clear to fix); queue row says “pages checked when you start” | Accurate PDF page counts need parsing; avoids trusting client checks or losing the queued file. |
 | D13 | 2026-12-19 | Manual E2E scripts and fixture generator live in `tests/e2e/` (Playwright dev-only, not in `requirements.txt`) | Keeps the browser QA reproducible without bloating Cloud dependencies. |
+| D14 | 2026-12-19 | v1.1 rebrand **Cutline Studio → PanelCut**: rename web package `cutline/` → `panelcut/`, exports `panelcut_<name>.zip`, component/key `panelcut_app`, `VERSION = "1.1.0"`, PNG favicon (`page_icon` as `PIL.Image`), env `PANELCUT_*` with legacy `CUTLINE_*` fallbacks, localStorage `panelcut.client_id` with fallback read of the old key | Matches the product identity users see; internal names stay coherent; keeps existing tests/deployments working. Manifest schema unchanged. |
+| D15 | 2026-12-19 | Home control on every non-landing view: brand button + explicit “Home” button (`data-action="go-home"`, `data-testid="home-btn"`). Home resets to a clean landing (files cleared, `?job&token` stripped) and, for a queued/processing job, fires a best-effort `POST /cancel` first | User request; one obvious way back; cancelling in-flight work stops an abandoned job from occupying the single worker. Review bar’s old “New upload” is replaced by Home. |
+| D16 | 2026-12-19 | Landing reframed as a product page, not a guide: hero product definition (“One chapter in. Every panel out.”), upload studio, “Why PanelCut” outcome cards, dark “Simple limits. Serious quality.” facts + privacy, vermilion “Got a whole series to cut?” bulk-contact band (mailto + copy address, ayandeep76@gmail.com), footer. Removed “Step 01”, “The process”, “Built for a free server”, CPU/RAM notes and implementation-flavoured reading notes | Real visitors should understand what PanelCut does and why they’d use it in seconds; internals belong in the README/handoff, not the storefront. Keeps the existing paper/ink/vermilion visual system. |
+| D17 | 2026-12-19 | `panelcut/assets/favicon.png` (256 px, drawn from the SVG brand mark) passed to `st.set_page_config(page_icon=…)` as a PIL image; landing hero art labels updated to user language (“Webtoon”, “bubbles removed”, “q95 export”) | Replaces the ✂ emoji tab icon with the real brand mark; keeps UI iconography hand-drawn SVG. |
+| D18 | 2026-12-19 | Fix: base element resets in `app.css` are zero-specificity `:where(#cl-app) :where(p, h1, ul, a, …)` so class rules on `p/h/ul/a` actually win; bulk contact box stretches to the copy column height (`align-items: stretch` + flex column) | The old ID-scoped reset (`#cl-app p { margin: 0 }`) silently beat every class margin/color — root cause of the hero CTA/note overlap, list-to-CTA crowding and the off-centre bulk email box. |
+| D19 | 2026-12-19 | Fix: `#cl-app` is the only scroll container. In-page jumps (`scrollRootToEl`) measure against `#cl-app` and call `root.scrollTo` — no `element.scrollIntoView` anywhere; every Streamlit wrapper is locked with `overflow: clip`; CCv2 component mounted with `height="stretch"` and `.st-key-panelcut_app { height: 100dvh }` instead of the old fixed `height=900` | `scrollIntoView` was scrolling Streamlit's overflow-hidden ancestors, shifting the shell up (blank block at bottom, nav gone, persisted across pages). Fixed `height=900` was a second scroll container and clipped viewports taller than 900 px. Regression-covered in `e2e_states.py` step 1b (1440×900 and 1920×1080). |
 
 ---
 
@@ -360,7 +369,7 @@ Responses send `Cache-Control: no-store` (JSON/zip) or private cache for version
 ### 7.1 Automated tests
 
 - `python -m pytest tests/ -q` → **22 passed** (core CLI regression, PNG masters/progress/cancel/pixel cap, validation, ordered-image merge, queue/busy/cancel/ETA, crop/rotate/delete/restore/export ZIP + manifest dims, TTL eviction, API envelopes).
-- `node --check cutline/assets/app.js` → clean.
+- `node --check panelcut/assets/app.js` → clean.
 
 ### 7.2 Browser E2E (Playwright + Chromium, real server)
 
@@ -371,16 +380,17 @@ Both repo copies in `tests/e2e/` were re-run against a freshly generated fixture
 - upload XHR progress 0 % → interpolated → processing ETA (“~2s left”) → review in 1.7 s for 2 image slices → 3 panels (800×862, 800×1812 merged, 800×912), all lazy images loaded.
 - delete → toast “Panel 02 moved to trash. Undo” → undo restores; deleted bin delete/restore → empty state.
 - crop modal: initial focus `#cl-crop-box`, numeric X/Y/W/H, drag move (+30,+20), SE resize, arrow / Shift-arrow nudge, rotate right 90 with transformed crop, apply → preview `r=` bumped, edited badge, persisted on reopen, restore original resets, Escape closes, 22 Tabs trapped, focus restored to opener.
-- ZIP `cutline_2_images.zip`: 3 JPEGs + `manifest.json`; manifest dims == JPEG dims (680×820 for cropped panel 3).
-- reload/resume from `?job&token`: kept 3, edited badge, panel 3 crop 85×90 %; delete-all → export disabled (“Nothing to export”) → restore-all; new upload clears URL.
+- ZIP `panelcut_2_images.zip`: 3 JPEGs + `manifest.json`; manifest dims == JPEG dims (680×820 for cropped panel 3).
+- reload/resume from `?job&token`: kept 3, edited badge, panel 3 crop 85×90 %; delete-all → export disabled (“Nothing to export”) → restore-all; review-bar Home button returns to a clean landing and strips `?job&token`.
 - PDF strip fixture (3 panels, 1 dropped text, 1 dropped filler); expired `?job=…&token=…` shows notice and cleans URL. Zero page errors / console warnings (apart from expected network logs).
 
 `tests/e2e/e2e_states.py` — **exit 0**:
-- server-side 422 banners for 41-page PDF (“This PDF has 41 pages. Cutline accepts one chapter up to 40 pages and 15 MB…”), corrupt PDF, fake JPG; banner focused; files stay queued; dismiss/clear.
+- server-side 422 banners for 41-page PDF (“This PDF has 41 pages. PanelCut cuts one chapter per job — up to 40 pages and 15 MB…”), corrupt PDF, fake JPG; banner focused; files stay queued; dismiss/clear.
 - skip link: skip-to-content hidden, `stMain` focus target works, first component Tab lands on dropzone; a11y audit: 0 unlabeled buttons, 0 images without alt, 0 unlabeled inputs, single `h1`.
 - real queue: client A heavy PDF active, client B queued → phase “IN QUEUE — POSITION 1 OF 1”, “Starts in ~3s”, “Finishes in ~5s · 1 waiting · 1 at the cutter”, steps show #1 in line; `/api/health` `{active: true, queued: 1, queue_capacity: 6}`.
 - real 503: heavy active + 6 API filler jobs + 7th submit → `503 busy` with `eta_seconds`; browser submit shows busy view (“Queue at capacity / Server busy… All 6 waiting spots… about 21s — about 5:26 PM”), kept-file chip, back keeps queued file, clear-files, queue drained in 9 s.
-- cancel during extraction (after phase “Extracting…”) → terminal “Job cancelled / Stopped cleanly. Nothing kept.” → new-upload works; page stays error-free.
+- cancel during extraction (after phase “Extracting…”) → terminal “Job cancelled / Stopped cleanly. Nothing kept.” → nav Home button resets to a clean landing; page stays error-free.
+- Home mid-processing: leaves a running heavy PDF via the nav Home button → landing with clean URL, and `/api/health` drains to `active: false, queued: 0` within seconds (job cancelled server-side). Home in the review bar → landing with clean URL; the finished job stays for TTL.
 - responsive overflow checks at 1024/768/375 for landing/processing/review: `rootSW == rootCW == docSW == winW`; crop modal bounds/canvas fit; coarse pointer 375 → `--hs: 44px`, handle hit 44 px; reduced motion → scan art hidden, reveal copy visible, animations collapsed. Page errors: none.
 
 ### 7.3 Performance / memory (local, 30-page chapter)
@@ -403,22 +413,47 @@ Small synthetic strip (3 MP) ≈ 1.24 s ≈ 0.41 s/MP. Queue drain in the busy t
 
 Applied during final pass: focus-visible ring everywhere with `:focus-within` replacement on crop number fields; `overscroll-behavior: contain` on modal backdrop/scroll root; `touch-action: manipulation` on controls; `color-scheme: light`; crop inputs labelled + `name` + `autocomplete="off"` + `spellcheck="false"` + `inputmode="decimal"`; descriptive `alt` on panel/crop images, `alt=""` on thumbnails; decorative SVGs `aria-hidden`; `role=alert/status` and `aria-live` for toasts, feed counts, saved chip, banners; `Intl.NumberFormat/Collator/DateTimeFormat`; `prefers-reduced-motion` in CSS and JS scroll/scrollIntoView; `transition` lists properties only; no `...` in visible copy (ellipsis character/typographic quotes used); lazy + async decode images with explicit width/height; `min-width: 0` truncation in flex rows; skip link + single `h1` per view; 44 px touch targets on coarse pointers.
 
-Known acceptable trade-offs: `page_icon="✂"` is a browser-tab favicon (not an in-UI emoji); `#cl-app :focus { outline: none }` is always paired with a `:focus-visible` ring; `scrollIntoView({behavior:'smooth'})` is gated on `prefers-reduced-motion`.
+Known acceptable trade-offs: `#cl-app :focus { outline: none }` is always paired with a `:focus-visible` ring; `scrollIntoView({behavior:'smooth'})` is gated on `prefers-reduced-motion`.
+
+### 7.5 v1.1 PanelCut rebrand / landing / Home QA (2026-12-19, after D14–D17)
+
+- `panelcut/` rename + rebrand: `node --check panelcut/assets/app.js` clean; `python -m pytest tests/ -q` → **22 passed**; asset/API health on fresh server OK (`/api/health` → `status: ok, queue_capacity: 6`).
+- `e2e_flow.py` (fresh fixtures, `PANELCUT_QA_DIR`): **exit 0 — E2E FLOW: ALL CHECKS PASSED**; exported ZIP filename asserted to start with `panelcut_`.
+- `e2e_states.py` (fresh fixtures): **exit 0 — E2E STATES: ALL CHECKS PASSED**, including:
+  - Bulk band: `a.cl-bulk-email` text `ayandeep76@gmail.com`, `mailto:ayandeep76@gmail.com?subject=PanelCut%20bulk%20processing&body=…`; clicking “Copy address” shows toast `Email address copied — ayandeep76@gmail.com` and `navigator.clipboard.readText()` returns the address.
+  - Home button mid-processing (heavy PDF): `active: false, queued: 0` after returning to landing; Home in review bar clears `?job&token`; Home in terminal nav works.
+  - Responsive overflow checks at 1024/768/375 for landing/processing/review still `rootSW == rootCW == docSW == winW`; reduced motion intact; landing `h1` single: “ONE CHAPTER IN. EVERY panel out.”
+- Landing visual QA (Playwright screenshots, 1440×900 / 1024×768 / 768×1024 / 375×812): all four self-hosted families load (Anton 400, DM Sans, Instrument Serif italic, JetBrains Mono); zero page errors/console warnings; no title overflow; landing innerText contains **0** occurrences of “Cutline”.
+- Landing innerText review: hero → studio → “Why PanelCut” cards → dark “Simple limits. Serious quality.” facts → vermilion “Got a whole series to cut?” bulk card → footer `© 2026 PANELCUT · V1.1.0` (no developer-process copy, no Step 01 framing, no free-server hardware notes).
+- Touch-target audit at 375 px touch (`pointer: coarse`): all landing controls ≥ 44 px after adding coarse rules for `.cl-brand`, `.cl-bulk-email`, `.cl-footer-links a` (`min-height: 44px` / email padding).
+
+### 7.6 Layout / navigation bugfix QA (2026-12-19, after D18–D19)
+
+Reported bugs and root causes:
+- **Hero CTA overlapped the note / bullets sat on the button** → the base reset `#cl-app p, #cl-app ul { margin: 0 }` had ID specificity and killed every class margin on `p/h/ul` (`.cl-hero-note` 16 px → 0, `.cl-points` 32 px → 0, `.cl-hero-title` 22 px → 0, bulk margins → 0). Fixed with zero-specificity `:where()` resets.
+- **Bulk email box misaligned** → grid was `align-items: center`, leaving the dark contact box floating shorter than the copy column. Now stretched; measured top/bottom = copy kicker top / list bottom (2792.8..3093.5 both at 1440) and both action buttons share top/bottom/height (44 px).
+- **Clicking “Bulk & custom” broke the page (blank paper block at the bottom, then persisted on other views; header disappeared)** → `element.scrollIntoView()` was scrolling Streamlit's ancestors (`.stMainBlockContainer`/`.block-container`, `stElementContainer`) which are `overflow: hidden` but still programmatically scrollable; the whole shell shifted up and the offset persisted. Fixed by root-scoped scrolling (`root.scrollTo`) + `overflow: clip` locks on every wrapper + `resetOuterScroll()` self-heal.
+- **Tall viewports clipped** (found while fixing) → `height=900` on the CCv2 mount made a 900 px scrollable wrapper on screens taller than 900 px. Now `height="stretch"` + `.st-key-panelcut_app { height: 100dvh }`; measured every wrapper 720/768/900/864/1080/1440 px tall on matching viewports.
+
+Verification:
+- `node --check panelcut/assets/app.js` clean; `python -m pytest tests/ -q` → 22 passed.
+- New `e2e_states.py` step 1b passes at 1440×900 and 1920×1080: hero gaps (points→CTA ≥ 24 px, button→note ≥ 12 px; measured 32 px / 16 px), bulk contact alignment ±2 px, buttons equal height, shell fills viewport (`appTop 0`, `appH == innerHeight`), and after clicking Bulk / What / Why / brand-home the sticky nav stays at `navTop 0`, no ancestor outside `#cl-app` has scroll offset or vertical shift, `window.scrollY == 0`, and the footer is fully visible at the bottom of the page (max scroll).
+- Full `e2e_flow.py` + `e2e_states.py` re-run after the fixes: **ALL CHECKS PASSED**; visual screenshots re-reviewed at 1440×900, 1024×768, 768×1024, 375×812 (landing, studio, steps, limits, bulk, review, processing, busy, crop).
 
 ---
 
 ## 8. Deploy checklist (Streamlit Community Cloud Free)
 
-1. Push the repo root (the folder containing `streamlit_app.py`, `requirements.txt`, `.streamlit/config.toml`, `cutline/`, and the core `*.py` modules) to GitHub. `tests/`, `.agents/`, `design-system/` are harmless; `.gitignore` excludes caches/QA outputs.
+1. Push the repo root (the folder containing `streamlit_app.py`, `requirements.txt`, `.streamlit/config.toml`, `panelcut/`, and the core `*.py` modules) to GitHub. `tests/`, `.agents/`, `design-system/` are harmless; `.gitignore` excludes caches/QA outputs.
 2. On share.streamlit.io: **Create app → Deploy from GitHub** → repo/branch → Main file path `streamlit_app.py` → Python 3.11+ (3.12/3.13 fine) → Deploy. No secrets, no `packages.txt`.
-3. Smoke-check on Cloud: open `/api/health` (expect JSON `status: ok`, `queue_capacity: 6`), load the landing page (fonts render as Anton/DM Sans/Instrument Serif/JetBrains Mono, no Streamlit chrome), upload a small image set → progress → review → crop → ZIP; then one 30–40 page PDF to observe ETA on Cloud CPU.
-4. If Cloud CPU is slower than the 0.42 s/MP prior, set `CUTLINE_SPEED_PRIOR` in the app’s Secrets/env (or edit `cutline/config.py`) using the measured s/MP — ETA self-corrects via own-job blend + EMA regardless.
+3. Smoke-check on Cloud: open `/api/health` (expect JSON `status: ok`, `queue_capacity: 6`), load the landing page (PanelCut favicon in the tab, fonts render as Anton/DM Sans/Instrument Serif/JetBrains Mono, no Streamlit chrome), upload a small image set → progress → review → crop → ZIP (expect `panelcut_<name>.zip`); then one 30–40 page PDF to observe ETA on Cloud CPU. Optionally click Home mid-run and confirm the queue returns to idle.
+4. If Cloud CPU is slower than the 0.42 s/MP prior, set `PANELCUT_SPEED_PRIOR` in the app’s Secrets/env (or edit `panelcut/config.py`) using the measured s/MP — ETA self-corrects via own-job blend + EMA regardless.
 5. Note: free apps hibernate after 12 h idle; in-flight jobs die on restart and the UI shows the expired-session notice with upload-again recovery.
 
 Local equivalent for step 3:
 
 ```powershell
-$env:CUTLINE_DATA_DIR = "$env:TEMP\cutline_qa_jobs"   # optional
+$env:PANELCUT_DATA_DIR = "$env:TEMP\panelcut_qa_jobs"   # optional
 python -m streamlit run streamlit_app.py
 python tests/e2e/make_fixtures.py
 python tests/e2e/e2e_flow.py
@@ -427,19 +462,19 @@ python tests/e2e/e2e_states.py
 
 ---
 
-## 9. File map (web layer)
+## 9. File map (web layer, v1.1)
 
 | Path | Role |
 |---|---|
 | `streamlit_app.py` | Cloud entrypoint: `st.App` + `/api` routes, middleware, lifespan. |
-| `ui_app.py` | Streamlit page: `@font-face`s, chrome-hiding CSS, CCv2 mount. |
+| `ui_app.py` | Streamlit page: PNG favicon, `@font-face`s, chrome-hiding CSS, CCv2 mount (`panelcut_app`). |
 | `.streamlit/config.toml` | Server/theme/browser config. |
-| `cutline/config.py` | Limits, TTL, queue, ETA/finalize constants, font whitelist, `public_config()`. |
-| `cutline/errors.py` | `ApiError` envelopes (422/401/404/409/411/413/503). |
-| `cutline/validation.py` | Authoritative upload validation + staging + options. |
-| `cutline/media.py` | `crop_bounds`, rotation, preview variants, PNG masters, q95 export, manifest, ZIP. |
-| `cutline/jobs.py` | `JobManager`: FIFO queue/worker, ETA, patch/restore/export/cancel/auth/TTL, janitor. |
-| `cutline/routes.py` | Starlette routes, `ApiGuardMiddleware`, security headers, error handler. |
-| `cutline/assets/app.html|app.css|app.js|fonts/*` | The Cutline UI (self-contained, shadow DOM). |
-| `tests/e2e/` | Manual Playwright QA scripts + fixture generator (dev-only). |
+| `panelcut/config.py` | Limits, TTL, queue, ETA/finalize constants, font whitelist, `VERSION = "1.1.0"`, `public_config()`. |
+| `panelcut/errors.py` | `ApiError` envelopes (422/401/404/409/411/413/503). |
+| `panelcut/validation.py` | Authoritative upload validation + staging + options. |
+| `panelcut/media.py` | `crop_bounds`, rotation, preview variants, PNG masters, q95 export, manifest, ZIP. |
+| `panelcut/jobs.py` | `JobManager`: FIFO queue/worker, ETA, patch/restore/export/cancel/auth/TTL, janitor; `panelcut_*.zip` names. |
+| `panelcut/routes.py` | Starlette routes, `ApiGuardMiddleware`, security headers, error handler. |
+| `panelcut/assets/app.html\|app.css\|app.js\|fonts/*\|favicon.png` | The PanelCut UI (self-contained, shadow DOM). |
+| `tests/e2e/` | Manual Playwright QA scripts + fixture generator (dev-only; `PANELCUT_QA_DIR` / `PANELCUT_URL`). |
 | `requirements.txt`, `README.md`, `.gitignore` | Deployment + docs. |

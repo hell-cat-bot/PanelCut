@@ -18,10 +18,10 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import fixtures  # noqa: E402
-from cutline import config  # noqa: E402
-from cutline.errors import BusyError, ClientBusyError, EmptyExportError, JobNotFound  # noqa: E402
-from cutline.jobs import JobManager  # noqa: E402
-from cutline.validation import stage_upload  # noqa: E402
+from panelcut import config  # noqa: E402
+from panelcut.errors import BusyError, ClientBusyError, EmptyExportError, JobNotFound  # noqa: E402
+from panelcut.jobs import JobManager  # noqa: E402
+from panelcut.validation import stage_upload  # noqa: E402
 
 
 def upload(name: str, data: bytes) -> UploadFile:
@@ -73,7 +73,7 @@ def test_pdf_job_edit_rotate_delete_restore_export(mgr: JobManager, tmp_path: Pa
     assert snap["stats"]["panels_total"] == 3
     assert snap["stats"]["panels_kept"] == 3 and snap["stats"]["panels_deleted"] == 0
     assert snap["stats"]["pages"] == 1
-    assert snap["download_name"] == "cutline_fixture.zip"
+    assert snap["download_name"] == "panelcut_fixture.zip"
     assert mgr.completed_jobs_seen == 1
     assert mgr.speed_s_per_mp != prior or prior == pytest.approx(mgr.speed_s_per_mp, rel=0.5)
     panels = snap["panels"]
@@ -123,7 +123,7 @@ def test_pdf_job_edit_rotate_delete_restore_export(mgr: JobManager, tmp_path: Pa
     assert mgr.preview_file(job.id, job.token, p2["id"]) == pv_before
 
     zip_path, filename = mgr.ensure_zip(job.id, job.token)
-    assert filename == "cutline_fixture.zip" and zip_path.exists()
+    assert filename == "panelcut_fixture.zip" and zip_path.exists()
     with zipfile.ZipFile(zip_path) as zf:
         names = set(zf.namelist())
         assert names == {"page_001_panel_001.jpg", "page_001_panel_003.jpg", "manifest.json"}
@@ -180,7 +180,7 @@ def test_ordered_images_merge_like_pages(mgr: JobManager, tmp_path: Path):
     assert snap["kind"] == "images" and snap["name"] == "2 images"
     assert snap["stats"]["panels_total"] == 3
     assert snap["stats"]["merged_scenes"] == 1
-    assert snap["download_name"] == "cutline_2_images.zip"
+    assert snap["download_name"] == "panelcut_2_images.zip"
     merged = [p for p in snap["panels"] if p["merged"]]
     assert len(merged) == 1 and len(merged[0]["segments"]) == 2
     # original rasters were created from the ordered image inputs

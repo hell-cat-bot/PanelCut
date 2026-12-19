@@ -1,4 +1,4 @@
-"""Cutline E2E states QA — validation errors, real queue, busy 503, cancel, responsive, a11y."""
+"""PanelCut E2E states QA — validation errors, real queue, busy 503, cancel, responsive, a11y."""
 import json
 import sys
 import time
@@ -11,11 +11,11 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright, expect
 
-QA = Path(os.environ.get("CUTLINE_QA_DIR") or (Path(__file__).resolve().parent / "_qa"))
+QA = Path((os.environ.get("PANELCUT_QA_DIR") or os.environ.get("CUTLINE_QA_DIR")) or (Path(__file__).resolve().parent / "_qa"))
 QA.mkdir(parents=True, exist_ok=True)
 SHOTS = QA / "shots"
 SHOTS.mkdir(exist_ok=True)
-URL = os.environ.get("CUTLINE_URL", "http://localhost:8501")
+URL = (os.environ.get("PANELCUT_URL") or os.environ.get("CUTLINE_URL") or "http://localhost:8501")
 
 FIND_JS = """
 window.__clFind = () => {
@@ -86,7 +86,7 @@ def wait_drained(timeout=90):
 
 
 def api_submit(paths, client_id, fields=None):
-    boundary = "----cutlineqa" + uuid.uuid4().hex
+    boundary = "----panelcutqa" + uuid.uuid4().hex
     parts = []
     fields = dict(fields or {}, client_id=client_id)
     for k, v in fields.items():
@@ -172,6 +172,35 @@ def main():
         page.locator("[data-action=clear-files]").click()
         expect(page.locator(".cl-file-row")).to_have_count(0)
 
+        # bulk / custom contact band
+        mail = page.locator("a.cl-bulk-email")
+        expect(mail).to_be_visible(timeout=4000)
+        href = mail.get_attribute("href") or ""
+        print("bulk email:", mail.inner_text().strip(), "| href:", href[:80])
+        assert mail.inner_text().strip() == "ayandeep76@gmail.com"
+        assert "mailto:ayandeep76@gmail.com" in href and "subject=" in href
+        page.evaluate("() => { const r = window.__clFind(); r.querySelector('#cl-bulk').scrollIntoView({block:'center'}); }")
+        page.wait_for_timeout(400)
+        shot(page, "bulk_band_1440")
+        try:
+            ctx.grant_permissions(["clipboard-read", "clipboard-write"])
+        except Exception as exc:
+            print("clipboard permission grant skipped:", exc)
+        page.locator("[data-testid=copy-email]").click()
+        toast = page.locator(".cl-toast")
+        expect(toast).to_be_visible(timeout=4000)
+        tcopy = " ".join(toast.inner_text().split())
+        print("copy email toast:", tcopy)
+        assert "ayandeep76@gmail.com" in tcopy
+        try:
+            clip = page.evaluate("() => navigator.clipboard.readText()")
+            print("clipboard now:", clip)
+        except Exception as exc:
+            print("clipboard read skipped:", exc)
+        page.locator("[data-action=toast-close]").click()
+        expect(toast).to_have_count(0)
+        page.evaluate("() => { const r = window.__clFind(); r.scrollTop = 0; }")
+
         # keyboard: skip link
         page.evaluate("() => { window.__clFind().scrollTop = 0; }")
         page.locator("#cl-app").focus() if False else None
@@ -191,6 +220,62 @@ def main():
         audit = page.evaluate("() => window.__clAudit()")
         print("landing a11y audit:", json.dumps(audit)[:400])
         ctx.close()
+
+        # ============================================================ 1b. landing alignment + in-page nav regression
+        step("1b. landing alignment + in-page nav (no overlap, aligned bulk box, sticky header, outer scroll lock, tall viewport)")
+        SHELL_JS = """() => {
+          const r = window.__clFind();
+          const app = r.getBoundingClientRect();
+          const nav = r.querySelector('.cl-nav').getBoundingClientRect();
+          const chain = [];
+          let n = r;
+          for (let i = 0; i < 30 && n; i++) {
+            if (n.nodeType === 1) chain.push({ root: n === r, tid: n.getAttribute('data-testid') || '', cls: (n.getAttribute('class') || '').slice(0, 28), st: n.scrollTop, sl: n.scrollLeft, top: Math.round(n.getBoundingClientRect().top), h: Math.round(n.getBoundingClientRect().height) });
+            let next = n.parentElement;
+            if (!next) { const rn = n.getRootNode ? n.getRootNode() : null; next = rn && rn.host ? rn.host : null; }
+            n = next;
+          }
+          return { appTop: Math.round(app.top), appH: Math.round(app.height), navTop: Math.round(nav.top), navH: Math.round(nav.height), docY: Math.round(window.scrollY), vh: window.innerHeight, rootST: Math.round(r.scrollTop), chain };
+        }"""
+        for (vw, vh) in ((1440, 900), (1920, 1080)):
+            cS = browser.new_context(viewport={"width": vw, "height": vh})
+            cS.add_init_script(FIND_JS)
+            pS = new_page(cS, logs, errors)
+            hero = pS.evaluate("""() => {
+              const r = window.__clFind();
+              const R = (s) => { const e = r.querySelector(s); const b = e.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, left: b.left, right: b.right, h: b.height }; };
+              return { points: R('.cl-points'), cta: R('.cl-hero-cta'), btn: R('.cl-hero-cta .cl-btn-xl'), note: R('.cl-hero-note'), copy: R('.cl-hero-copy'), visual: R('.cl-hero-visual') };
+            }""")
+            gap_pts = hero["cta"]["top"] - hero["points"]["bottom"]
+            gap_note = hero["note"]["top"] - hero["btn"]["bottom"]
+            print(f"[{vw}x{vh}] hero gaps: points->cta {gap_pts:.1f}px, button->note {gap_note:.1f}px")
+            assert gap_pts >= 24, hero
+            assert gap_note >= 12, hero
+            bulk = pS.evaluate("""() => {
+              const r = window.__clFind();
+              const R = (s) => { const e = r.querySelector(s); const b = e.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, h: b.height }; };
+              const btns = Array.from(r.querySelectorAll('.cl-bulk-actions .cl-btn')).map(e => { const b = e.getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(b.bottom), h: Math.round(b.height) }; });
+              return { kicker: R('.cl-bulk-copy .cl-kicker'), list: R('.cl-bulk-list'), contact: R('.cl-bulk-contact'), btns };
+            }""")
+            print(f"[{vw}x{vh}] bulk alignment: contact {bulk['contact']['top']:.1f}..{bulk['contact']['bottom']:.1f} vs copy {bulk['kicker']['top']:.1f}..{bulk['list']['bottom']:.1f}; buttons {bulk['btns']}")
+            assert abs(bulk["contact"]["top"] - bulk["kicker"]["top"]) <= 2, bulk
+            assert abs(bulk["contact"]["bottom"] - bulk["list"]["bottom"]) <= 2, bulk
+            assert bulk["btns"][0]["top"] == bulk["btns"][1]["top"] and bulk["btns"][0]["h"] == bulk["btns"][1]["h"], bulk
+            init = pS.evaluate(SHELL_JS)
+            assert init["appTop"] == 0 and init["appH"] == vh and init["navTop"] == 0, init
+            for act in ("scroll-bulk", "scroll-what", "scroll-how", "scroll-top"):
+                pS.locator(f".cl-nav [data-action={act}]").click()
+                pS.wait_for_timeout(950)
+                st = pS.evaluate(SHELL_JS)
+                bad = [c for c in st["chain"] if not c["root"] and (c["st"] != 0 or c["sl"] != 0 or (c["top"] != 0 and c["h"] > 0))]
+                assert st["appTop"] == 0 and st["appH"] == vh and st["navTop"] == 0 and st["docY"] == 0, (act, st)
+                assert not bad, (act, bad)
+                if act == "scroll-bulk":
+                    foot = pS.evaluate("""() => { const r = window.__clFind(); const f = r.querySelector('.cl-footer').getBoundingClientRect(); const b = r.querySelector('.cl-bulk-card').getBoundingClientRect(); return { footerBottom: Math.round(f.bottom), bulkTop: Math.round(b.top), vh: innerHeight }; }""")
+                    print(f"[{vw}x{vh}] after Bulk nav: rootST={st['rootST']} navTop={st['navTop']} bulkTop={foot['bulkTop']} footerBottom={foot['footerBottom']} (vh {vh})")
+                    assert foot["footerBottom"] <= vh + 1 and foot["footerBottom"] >= vh - 40, foot
+                    shot(pS, f"landing_bulk_nav_{vw}")
+            cS.close()
 
         # ============================================================ 2. real queue (2 clients)
         step("2. real queue: client B queues behind heavy client A")
@@ -288,6 +373,7 @@ def main():
         assert any("chapter_07_strip.pdf" in c for c in chips)
         shot(pB, "busy_1440")
         assert "job=" not in pB.url
+        expect(pB.locator(".cl-nav [data-testid=home-btn]")).to_be_visible()
         pB.locator("[data-action=busy-back]").first.click()
         expect(pB.locator(".cl-queue-card")).to_be_visible(timeout=5000)
         print("after busy-back: queued files still present:", pB.locator(".cl-file-row").count(), pB.locator(".cl-file-row-pdf .cl-file-name").inner_text())
@@ -322,10 +408,46 @@ def main():
         shot(page, "terminal_cancelled_1440")
         assert "job=" not in page.url
         assert not health()["active"], health()
-        # try again → restarts upload, then cancel upload path not needed; test new-upload from terminal:
-        page.locator(".cl-nav [data-action=new-upload]").click()
+        # Home in the top nav of the terminal page resets to a clean landing page.
+        expect(page.locator(".cl-nav [data-testid=home-btn]")).to_be_visible()
+        page.locator(".cl-nav [data-action=go-home]").first.click()
         expect(page.locator("[data-testid=dropzone]")).to_be_visible(timeout=5000)
         assert page.locator(".cl-file-row").count() == 0
+
+        # ============================================================ 4b. Home button mid-processing + in review
+        step("4b. home button leaves a running job cleanly and returns from review")
+        page.locator("#cl-file-input").set_input_files([str(QA / "heavy_chapter.pdf")])
+        expect(page.locator(".cl-file-row-pdf")).to_have_count(1, timeout=5000)
+        page.locator("[data-testid=start-btn]").click()
+        expect(page.locator("[data-testid=phase-label]")).to_contain_text("Extracting", timeout=8000)
+        page.wait_for_timeout(200)
+        nav_home = page.locator(".cl-nav [data-testid=home-btn]")
+        expect(nav_home).to_be_visible(timeout=3000)
+        nav_home.click()
+        expect(page.locator("[data-testid=dropzone]")).to_be_visible(timeout=5000)
+        assert "job=" not in page.url and "token=" not in page.url, page.url
+        after_home = None
+        for _ in range(40):
+            after_home = health()
+            if not after_home["active"] and after_home["queued"] == 0:
+                break
+            time.sleep(0.2)
+        print("health after Home mid-processing:", after_home)
+        assert after_home and not after_home["active"] and after_home["queued"] == 0, after_home
+        # run a quick image job to review, then use the review-bar Home button
+        page.locator("#cl-file-input").set_input_files([str(QA / "slice_01.jpg"), str(QA / "slice_02.jpg")])
+        expect(page.locator(".cl-file-row")).to_have_count(2, timeout=5000)
+        page.locator("[data-testid=start-btn]").click()
+        page.wait_for_selector("[data-testid=download-btn]", timeout=60000)
+        review_home = page.locator(".cl-review-bar [data-testid=home-btn]")
+        expect(review_home).to_be_visible(timeout=5000)
+        page.wait_for_timeout(400)
+        page.evaluate("() => { const r = window.__clFind(); r.scrollTop = 0; }")
+        shot(page, "review_home_btn_1440")
+        review_home.click()
+        expect(page.locator("[data-testid=dropzone]")).to_be_visible(timeout=5000)
+        assert "job=" not in page.url and "token=" not in page.url, page.url
+        print("home from review: url clean, landing shown, job left for TTL")
         ctx.close()
 
         # ============================================================ 5. responsive views + overflow
@@ -346,9 +468,12 @@ def main():
             page.evaluate("() => { const r = window.__clFind(); r.querySelector('#cl-how').scrollIntoView({block:'start'}); }")
             page.wait_for_timeout(350)
             shot(page, f"landing_steps_{w}")
-            page.evaluate("() => { const r = window.__clFind(); r.querySelector('#cl-limits').scrollIntoView({block:'start'}); }")
+            page.evaluate("() => { const r = window.__clFind(); r.querySelector('#cl-what').scrollIntoView({block:'start'}); }")
             page.wait_for_timeout(350)
             shot(page, f"landing_limits_{w}")
+            page.evaluate("() => { const r = window.__clFind(); r.querySelector('#cl-bulk').scrollIntoView({block:'start'}); }")
+            page.wait_for_timeout(350)
+            shot(page, f"landing_bulk_{w}")
             page.evaluate("() => { const r = window.__clFind(); r.scrollTop = 0; }")
             # upload two images -> processing shot -> review
             page.locator("#cl-file-input").set_input_files([str(QA / "slice_01.jpg"), str(QA / "slice_02.jpg")])

@@ -2,7 +2,7 @@
 
 Usage (from the repo root):
     python tests/e2e/make_fixtures.py            # writes to tests/e2e/_qa
-    python tests/e2e/make_fixtures.py <out_dir>  # or CUTLINE_QA_DIR
+    python tests/e2e/make_fixtures.py <out_dir>  # or PANELCUT_QA_DIR
 
 Nothing here touches real manga; every file is generated deterministically
 from tests/fixtures.py.
@@ -46,7 +46,7 @@ def build(out: Path) -> None:
     # Invalid / rejected inputs.
     (out / "bad.pdf").write_bytes(b"%PDF-1.4\nthis is not a real pdf\n")
     (out / "fake.jpg").write_bytes(b"not a real image")
-    (out / "notes.txt").write_text("hello cutline", encoding="utf-8")
+    (out / "notes.txt").write_text("hello panelcut", encoding="utf-8")
 
     # Optional 30-page chapter for ETA / memory measurements.
     long_pdf = out / "chapter_long.pdf"
@@ -58,5 +58,5 @@ def build(out: Path) -> None:
 
 
 if __name__ == "__main__":
-    target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(os.environ.get("CUTLINE_QA_DIR") or (Path(__file__).resolve().parent / "_qa"))
+    target = Path(sys.argv[1]) if len(sys.argv) > 1 else Path((os.environ.get("PANELCUT_QA_DIR") or os.environ.get("CUTLINE_QA_DIR")) or (Path(__file__).resolve().parent / "_qa"))
     build(target)

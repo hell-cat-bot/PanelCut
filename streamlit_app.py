@@ -1,10 +1,10 @@
-"""Cutline ASGI entrypoint for Streamlit Community Cloud.
+"""PanelCut ASGI entrypoint for Streamlit Community Cloud.
 
 Deploy this file as the app entrypoint (``streamlit run streamlit_app.py``).
 It wraps the real Streamlit page (``ui_app.py``) with Starlette ``/api/*``
 routes, upload-size middleware and lifespan hooks for the single-worker job
 manager.  All heavy work happens in that worker thread; ``ui_app.py`` only
-mounts the Cutline custom component.
+mounts the PanelCut custom component.
 """
 
 from __future__ import annotations
@@ -14,9 +14,9 @@ from pathlib import Path
 
 import streamlit as st
 
-from cutline.errors import ApiError
-from cutline.jobs import get_manager
-from cutline.routes import (
+from panelcut.errors import ApiError
+from panelcut.jobs import get_manager
+from panelcut.routes import (
     api_exception_handler,
     build_middleware,
     build_routes,

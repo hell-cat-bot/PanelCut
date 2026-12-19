@@ -17,6 +17,7 @@ python tests/e2e/e2e_states.py    # validation banners, real queue, 503 busy, ca
 python tests/e2e/perf_chapter.py  # 30-page ETA/memory measurement
 ```
 
-Environment overrides: `CUTLINE_QA_DIR` (fixture + screenshot folder, default
-`tests/e2e/_qa`), `CUTLINE_URL` (default `http://localhost:8501`).
+Environment overrides: `PANELCUT_QA_DIR` (fixture + screenshot folder, default
+`tests/e2e/_qa`), `PANELCUT_URL` (default `http://localhost:8501`). The older
+`CUTLINE_QA_DIR` / `CUTLINE_URL` names still work as fallbacks.
 Screenshots land in `<QA_DIR>/shots/`.

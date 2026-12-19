@@ -1,4 +1,4 @@
-"""Upload validation + staging for Cutline jobs (server-side, authoritative)."""
+"""Upload validation + staging for PanelCut jobs (server-side, authoritative)."""
 
 from __future__ import annotations
 
@@ -171,9 +171,9 @@ def _validate_pdf(file: Any, display_name: str, dest: Path, remaining: int) -> S
             raise ValidationError("This PDF has no pages.", code="pdf_empty")
         if page_count > config.MAX_PDF_PAGES:
             raise ValidationError(
-                f"This PDF has {page_count} pages. Cutline accepts one chapter up to "
-                f"{config.MAX_PDF_PAGES} pages and {config.MAX_UPLOAD_MB} MB per job — "
-                "split it into chapters and upload one at a time.",
+                f"This PDF has {page_count} pages. PanelCut cuts one chapter per job — up to "
+                f"{config.MAX_PDF_PAGES} pages and {config.MAX_UPLOAD_MB} MB. "
+                "Split it into chapters and upload them one at a time.",
                 code="pdf_too_many_pages",
                 extra={"pages": page_count, "max_pages": config.MAX_PDF_PAGES},
             )

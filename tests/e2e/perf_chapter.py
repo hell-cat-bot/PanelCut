@@ -6,9 +6,9 @@ REPO_ROOT = str(__import__("pathlib").Path(__file__).resolve().parents[2])
 sys.path.insert(0, REPO_ROOT)
 from tests import fixtures as fx
 
-QA = Path(os.environ.get("CUTLINE_QA_DIR") or (Path(__file__).resolve().parent / "_qa"))
+QA = Path((os.environ.get("PANELCUT_QA_DIR") or os.environ.get("CUTLINE_QA_DIR")) or (Path(__file__).resolve().parent / "_qa"))
 QA.mkdir(parents=True, exist_ok=True)
-URL = os.environ.get("CUTLINE_URL", "http://localhost:8501")
+URL = (os.environ.get("PANELCUT_URL") or os.environ.get("CUTLINE_URL") or "http://localhost:8501")
 PDF = QA / "chapter_long.pdf"
 
 if not PDF.exists():
@@ -25,7 +25,7 @@ def health():
 
 
 def api_submit(paths, client_id):
-    boundary = "----cutlineperf" + uuid.uuid4().hex
+    boundary = "----panelcutperf" + uuid.uuid4().hex
     parts = [f"--{boundary}\r\nContent-Disposition: form-data; name=\"client_id\"\r\n\r\n{client_id}\r\n".encode()]
     for p in paths:
         p = Path(p)

@@ -9,18 +9,28 @@ no ML models, no OCR, no external binaries.
 ## Install
 
 ```bash
-pip install -r manhwa_extractor/requirements.txt
+pip install -r requirements.txt
 ```
 
 Requires Python 3.10+ and `pymupdf`, `opencv-python-headless`, `numpy`, `Pillow`,
 plus `streamlit` and `python-multipart` for the web app.
 
-## Cutline Studio — web app
+## PanelCut — web app
 
-The repo also ships a free-hostable Streamlit web app around the same extractor
-(same algorithms, same defaults, no extra ML). Users drop one PDF (≤ 40 pages) or
-1–10 ordered JPG/PNG/WebP slides, watch real progress with an ETA, scroll/edit/
-crop/delete/undo panels, and download a ZIP of q95 JPEGs + `manifest.json`.
+**Upload a manga, manhwa, or webtoon PDF. PanelCut automatically extracts every panel and
+scene into organized, editor-ready image files — ready for recaps, videos, threads, or
+whatever you're making. What used to take an hour of screenshots and manual cropping now
+takes seconds.**
+
+The repo ships PanelCut, a free-hostable Streamlit web app around the same classical
+extractor (same algorithms, same defaults, no ML models). Users drop one PDF (≤ 40 pages)
+or 1–10 ordered JPG/PNG/WebP slides, watch real progress with an ETA, scroll/crop/rotate/
+delete/undo panels in a review studio, and download a ZIP of full-quality q95 JPEGs +
+`manifest.json`.
+
+Need to cut more than one PDF at a time, batch a folder of chapters, or adapt PanelCut to
+your workflow? Email **ayandeep76@gmail.com** (also linked from the landing page's
+“Bulk & custom workflows” section).
 
 Local run:
 
@@ -32,8 +42,8 @@ Then open <http://localhost:8501>. Optional environment variables:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `CUTLINE_DATA_DIR` | OS temp dir + `cutline_jobs/` | Ephemeral job storage (PNG masters, previews, cached ZIPs). |
-| `CUTLINE_SPEED_PRIOR` | `0.42` | Seconds per megapixel prior for ETA; adapts to real jobs automatically. |
+| `PANELCUT_DATA_DIR` (legacy alias `CUTLINE_DATA_DIR`) | OS temp dir + `panelcut_jobs/` | Ephemeral job storage (PNG masters, previews, cached ZIPs). |
+| `PANELCUT_SPEED_PRIOR` (legacy alias `CUTLINE_SPEED_PRIOR`) | `0.42` | Seconds per megapixel prior for ETA; adapts to real jobs automatically. |
 
 Deploy on **Streamlit Community Cloud (Free)**:
 
@@ -54,12 +64,16 @@ Notes for operators:
 - Hard limits: 15 MiB per job, 1 PDF / 40 pages / 500 MP planned pages, or 10 images /
   36 MP each / 120 MP total; request bodies capped at 16 MiB.
 - The app has no accounts, database, or third-party calls at runtime; fonts are self-hosted.
+- Web layer lives in `panelcut/` (backend modules, assets in `panelcut/assets/`); the
+  Streamlit shell is `streamlit_app.py` + `ui_app.py`.
 
 Tests (unit + API, no browser needed):
 
 ```bash
 python -m pytest tests/ -q
 ```
+
+Browser QA scripts (Playwright, dev-only) live in `tests/e2e/` — see `tests/e2e/README.md`.
 
 ## CLI Usage
 
