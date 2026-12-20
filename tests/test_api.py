@@ -397,6 +397,9 @@ def test_feedback_delivery_failure_and_disable(api, tmp_path: Path, monkeypatch)
                       json={"category": "bug", "message": "The crop button froze"})
     assert res.status_code == 503 and res.json()["error"]["code"] == "feedback_unavailable"
     assert config.feedback_enabled() is False
+    assert config.public_config()["feedbackEnabled"] is False
+    monkeypatch.delenv("PANELCUT_FEEDBACK_WEBHOOK", raising=False)
+    assert config.public_config()["feedbackEnabled"] is True
 
 
 def test_feedback_deliver_builds_anonymous_payload(monkeypatch):
@@ -432,3 +435,16 @@ def test_feedback_deliver_builds_anonymous_payload(monkeypatch):
     assert body["app"] == "PanelCut" and body["version"] == config.VERSION
     assert body["_subject"] == "PanelCut feedback - Feature idea"
     assert not any(k.lower() in ("job", "job_id", "token", "email", "client_id") for k in body)
+
+    # webhook rejection ("success": "false") and non-http URLs surface as delivery errors
+    class _Reject(_Resp):
+        def read(self, n=-1):
+            return b'{"success":"false","message":"Please activate this form"}'
+
+    monkeypatch.setattr(feedback_mod.urllib.request, "urlopen", lambda req, timeout=10: _Reject())
+    with pytest.raises(feedback_mod.FeedbackDeliveryError, match="activate"):
+        feedback_mod.deliver({"category": "bug", "message": "Something broke here"})
+
+    monkeypatch.setenv("PANELCUT_FEEDBACK_WEBHOOK", "ftp://example.invalid/hook")
+    with pytest.raises(feedback_mod.FeedbackDeliveryError):
+        feedback_mod.deliver({"category": "bug", "message": "Something broke here"})

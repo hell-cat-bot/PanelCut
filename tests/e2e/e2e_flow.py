@@ -6,12 +6,15 @@ import sys
 import time
 import traceback
 import urllib.request
+import urllib.error
 import zipfile
 import os
 from pathlib import Path
 
 from PIL import Image
 from playwright.sync_api import sync_playwright, expect
+
+from mock_feedback_server import start_mock_feedback_server
 
 QA = Path((os.environ.get("PANELCUT_QA_DIR") or os.environ.get("CUTLINE_QA_DIR")) or (Path(__file__).resolve().parent / "_qa"))
 QA.mkdir(parents=True, exist_ok=True)
@@ -56,6 +59,7 @@ def snapshot(job_id, token):
 
 def main():
     logs, errors = [], []
+    fb_httpd, fb_store = start_mock_feedback_server(8765, QA / "feedback_inbox.jsonl")
     with sync_playwright() as p:
         browser = p.chromium.launch()
         ctx = browser.new_context(viewport={"width": 1440, "height": 900}, device_scale_factor=1, accept_downloads=True)
@@ -364,8 +368,115 @@ def main():
         expect(page.locator('.cl-card[data-panel-id="3"] .cl-badge-edited')).to_have_count(1)
         shot(page, "review_edited_1440")
 
+        # ------------------------------------------------------------ G2. duplicate
+        step("G2. duplicate panel: copy right after source, unique _1/_2 names, independent edits")
+        snap_pre = snapshot(job_id, token)
+        ids_pre = [p["id"] for p in snap_pre["panels"]]
+        p1_pre = next(p for p in snap_pre["panels"] if p["id"] == 1)
+        base = p1_pre["file"][:-4]
+        with page.expect_response(lambda r: "/panels/1/duplicate" in r.url and r.request.method == "POST", timeout=15000) as dup_info:
+            page.locator("[data-testid=duplicate-btn-1]").click()
+        assert dup_info.value.status == 200
+        new_id = dup_info.value.json()["new_panel_id"]
+        page.wait_for_timeout(650)
+        dom_ids = page.evaluate("() => Array.from(window.__clFind().querySelectorAll('.cl-card')).map(c => +c.dataset.panelId)")
+        print("panel ids before:", ids_pre, "| after duplicate 1:", dom_ids, "| new id:", new_id)
+        assert len(dom_ids) == len(ids_pre) + 1
+        assert new_id == max(ids_pre) + 1
+        assert dom_ids[dom_ids.index(1) + 1] == new_id, dom_ids
+        snap_dup = snapshot(job_id, token)
+        p1d = next(p for p in snap_dup["panels"] if p["id"] == 1)
+        pnew = next(p for p in snap_dup["panels"] if p["id"] == new_id)
+        print("duplicate names:", p1d["file"], "|", pnew["file"], "| masters:", p1d["master"], pnew["master"])
+        assert p1d["file"] == f"{base}_1.jpg" and pnew["file"] == f"{base}_2.jpg"
+        assert p1d["master"] == pnew["master"] == p1_pre["file"]
+        assert p1d["copy"] == 1 and pnew["copy"] == 2
+        assert (pnew["width"], pnew["height"]) == (p1_pre["width"], p1_pre["height"])
+        expect(page.locator("[data-testid=card-file-1]")).to_have_text(f"{base}_1.jpg")
+        expect(page.locator(f"[data-testid=card-file-{new_id}]")).to_have_text(f"{base}_2.jpg")
+        expect(page.locator(f'.cl-card[data-panel-id="{new_id}"] .cl-badge-copy')).to_have_text("Copy 2")
+        expect(page.locator('.cl-card[data-panel-id="1"] .cl-badge-copy')).to_have_count(0)
+        toast_txt = " ".join(page.locator(".cl-toast").inner_text().split())
+        print("duplicate toast:", toast_txt)
+        assert f"{base}_2.jpg" in toast_txt, toast_txt
+        # edit the copy through the crop modal — the source must stay untouched
+        page.locator(f"[data-testid=crop-btn-{new_id}]").click()
+        expect(modal).to_be_visible(timeout=4000)
+        page.wait_for_selector("#cl-crop-canvas.is-ready", timeout=10000)
+        page.wait_for_timeout(250)
+        for f, v in (("w", "50"), ("h", "50"), ("x", "10"), ("y", "10")):
+            inp = page.locator(f"[data-testid=crop-{f}]")
+            inp.fill(v)
+            inp.press("Enter")
+        page.locator("[data-testid=crop-apply]").click()
+        expect(modal).to_have_count(0, timeout=6000)
+        page.wait_for_timeout(450)
+        snap_dup2 = snapshot(job_id, token)
+        p1d2 = next(p for p in snap_dup2["panels"] if p["id"] == 1)
+        pnew2 = next(p for p in snap_dup2["panels"] if p["id"] == new_id)
+        exp_w = round(pnew["orig_width"] * 0.5)
+        exp_h = round(pnew["orig_height"] * 0.5)
+        print("source after copy edit:", {k: p1d2[k] for k in ("file", "width", "height", "edited", "rotation")})
+        print("copy after edit:", {k: pnew2[k] for k in ("file", "width", "height", "edited", "rotation")})
+        assert p1d2["width"] == pnew["width"] and p1d2["height"] == pnew["height"] and not p1d2["edited"]
+        assert pnew2["edited"] and (pnew2["width"], pnew2["height"]) == (exp_w, exp_h), pnew2
+        expect(page.locator(f'.cl-card[data-panel-id="{new_id}"] .cl-badge-edited')).to_have_count(1)
+        expect(page.locator('.cl-card[data-panel-id="1"] .cl-badge-edited')).to_have_count(0)
+        # previews for both source and copy render from the shared master
+        page.evaluate("""(id) => { const r = window.__clFind(); const c = r.querySelector(`.cl-card[data-panel-id="${id}"]`); r.scrollTop = c.getBoundingClientRect().top - r.getBoundingClientRect().top + r.scrollTop - 96; }""", new_id)
+        page.wait_for_timeout(900)
+        pv = page.evaluate("""(ids) => ids.map((id) => { const img = window.__clFind().querySelector(`.cl-card[data-panel-id="${id}"] img`); return img ? [img.complete, img.naturalWidth, img.naturalHeight, img.getAttribute('src')] : null; })""", [1, new_id])
+        print("previews [source, copy]:", [(x[0], x[1], x[2], x[3].split("?")[-1]) if x else None for x in pv])
+        assert all(x and x[0] and x[1] > 0 for x in pv), pv
+        assert pv[0][1:3] != pv[1][1:3], pv
+        shot(page, "review_duplicated_1440")
+        # duplicate again from the copy -> _3 sits right after it
+        with page.expect_response(lambda r: f"/panels/{new_id}/duplicate" in r.url and r.request.method == "POST", timeout=15000) as dup_info2:
+            page.locator(f"[data-testid=duplicate-btn-{new_id}]").click()
+        assert dup_info2.value.status == 200
+        dup2 = dup_info2.value.json()
+        new3 = dup2["new_panel_id"]
+        page.wait_for_timeout(500)
+        snap_dup3 = snapshot(job_id, token)
+        ids3 = [p["id"] for p in snap_dup3["panels"]]
+        files_by_id = {p["id"]: p["file"] for p in snap_dup3["panels"]}
+        print("ids after second duplicate:", ids3, "names:", [files_by_id[i] for i in ids3])
+        assert files_by_id[new3] == f"{base}_3.jpg"
+        assert ids3[ids3.index(new_id) + 1] == new3
+        expect(page.locator(f'.cl-card[data-panel-id="{new3}"] .cl-badge-copy')).to_have_text("Copy 3")
+        # deleted bin never offers duplicate
+        page.locator('.cl-filter-tab[data-filter="deleted"]').click()
+        expect(page.locator(".cl-card")).to_have_count(0, timeout=3000)
+        page.locator('.cl-filter-tab[data-filter="kept"]').click()
+        expect(page.locator(".cl-card")).to_have_count(len(ids3), timeout=3000)
+
         # ------------------------------------------------------------ H. ZIP download
         step("H. ZIP download and contents")
+        fb_log = QA / "feedback_inbox.jsonl"
+        if fb_log.exists():
+            fb_log.unlink()
+        feedback_ok = False
+        feedback_disabled = False
+        probe_req = urllib.request.Request(
+            f"{URL}/api/jobs/{job_id}/feedback?token={token}",
+            data=json.dumps({"category": "feature", "message": "e2e connectivity probe"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(probe_req, timeout=15) as r:
+                probe_status = r.status
+                probe_body = r.read().decode("utf-8")
+        except urllib.error.HTTPError as exc:
+            probe_status = exc.code
+            probe_body = exc.read().decode("utf-8", "replace")
+        time.sleep(0.3)
+        with fb_store.lock:
+            feedback_ok = any("e2e connectivity probe" in json.dumps(h["payload"]) for h in fb_store.received)
+        feedback_disabled = probe_status == 503
+        print("feedback probe:", probe_status, probe_body[:120], "| wired to local mock:", feedback_ok)
+        if not feedback_ok and not feedback_disabled:
+            print("WARNING: test server is not wired to the local feedback mock; skipping feedback submit checks (restart it with PANELCUT_FEEDBACK_WEBHOOK=http://127.0.0.1:8765/feedback)")
         with page.expect_download(timeout=30000) as dl_info:
             page.locator("[data-testid=download-btn]").click()
         dl = dl_info.value
@@ -381,20 +492,117 @@ def main():
             print("manifest keys:", list(manifest.keys()))
             print("manifest panels:", [(p.get("file") or p.get("filename") or p.get("name"), p.get("width"), p.get("height"), p.get("edited")) for p in manifest.get("panels", [])])
             jpgs = [n for n in names if n.lower().endswith(".jpg")]
-            assert len(jpgs) == snap["stats"]["panels_total"], (jpgs, snap["stats"]["panels_total"])
+            expected_files = [files_by_id[i] for i in ids3]
+            assert len(jpgs) == len(ids3), (jpgs, len(ids3))
+            assert len(set(jpgs)) == len(jpgs) and set(jpgs) == set(expected_files), (jpgs, expected_files)
+            assert [e["file"] for e in manifest["panels"]] == expected_files, ([e["file"] for e in manifest["panels"]], expected_files)
             assert "manifest.json" in names
             for j in jpgs:
                 im = Image.open(io.BytesIO(zf.read(j)))
                 q = im.quantization
                 print("  ", j, im.format, im.size, im.mode, "quant tables:", len(q) if q else None)
-        # panel 3 exported dims
-        exp3w, exp3h = p3["width"], p3["height"]  # manifest dims must equal exported JPEG dims
-        assert "width" in manifest["panels"][2] and (manifest["panels"][2]["width"], manifest["panels"][2]["height"]) == (exp3w, exp3h), manifest["panels"][2]
+        # panel 3 exported dims (manifest dims must equal exported JPEG dims)
+        exp3w, exp3h = p3["width"], p3["height"]
+        m3 = next(e for e in manifest["panels"] if e["file"] == p3["file"])
+        assert "width" in m3 and (m3["width"], m3["height"]) == (exp3w, exp3h), m3
+        m_copy = next(e for e in manifest["panels"] if e["file"] == f"{base}_2.jpg")
+        assert (m_copy["width"], m_copy["height"]) == (exp_w, exp_h) and m_copy.get("edited") is True, m_copy
         with zipfile.ZipFile(zpath) as zf:
             jpgs = [n for n in zf.namelist() if n.endswith(".jpg")]
             dims = {j: Image.open(io.BytesIO(zf.read(j))).size for j in jpgs}
-        print("zip jpeg dims:", dims, "expected panel3:", (exp3w, exp3h))
-        assert any(d == (exp3w, exp3h) for d in dims.values()), (dims, (exp3w, exp3h))
+        print("zip jpeg dims:", dims, "expected panel3:", (exp3w, exp3h), "copy:", (exp_w, exp_h))
+        assert dims[f"{base}_1.jpg"] == (p1_pre["width"], p1_pre["height"]), dims
+        assert dims[f"{base}_2.jpg"] == (exp_w, exp_h), dims
+        assert dims[p3["file"]] == (exp3w, exp3h), dims
+
+        # ------------------------------------------------------------ H2. feedback popup
+        step("H2. feedback popup after ZIP download")
+        if feedback_ok:
+            page.wait_for_selector("[data-testid=feedback-modal]", timeout=6000)
+            page.wait_for_timeout(450)
+            foc = page.evaluate("() => { const r = window.__clFind(); const a = r.getRootNode().activeElement; return a ? { id: a.id || '', tag: a.tagName } : null; }")
+            print("feedback auto-opened; focused:", foc)
+            assert foc and foc["id"] == "cl-feedback-text", foc
+            assert page.locator("[data-testid=feedback-submit]").is_disabled()
+            shot(page, "feedback_modal_1440")
+            # focus trap: Tab cycles inside the modal
+            for i in range(12):
+                page.keyboard.press("Tab")
+                inside = page.evaluate("""() => { const r = window.__clFind(); const sr = r.getRootNode(); const m = r.querySelector('[data-testid=feedback-modal]'); return !!(m && sr.activeElement && m.contains(sr.activeElement)); }""")
+                assert inside, f"focus escaped feedback modal at tab {i}"
+            print("feedback focus trap: 12 tabs stayed inside modal")
+            # category selection + validation + counter
+            page.locator("[data-testid=feedback-cat-improve]").click()
+            expect(page.locator("[data-testid=feedback-cat-improve]")).to_have_attribute("aria-pressed", "true")
+            expect(page.locator("[data-testid=feedback-cat-feature]")).to_have_attribute("aria-pressed", "false")
+            page.locator("[data-testid=feedback-text]").fill("ok")
+            assert page.locator("[data-testid=feedback-submit]").is_disabled()
+            long_note = "Please add drag-to-reorder panels and batch export by scene."
+            page.locator("[data-testid=feedback-text]").fill(long_note)
+            page.wait_for_timeout(150)
+            print("feedback counter:", page.locator("[data-testid=feedback-count]").inner_text())
+            assert page.locator("[data-testid=feedback-count]").inner_text() == f"{len(long_note)} / 1200"
+            assert page.locator("[data-testid=feedback-submit]").is_enabled()
+            shot(page, "feedback_modal_filled_1440")
+            # Escape dismisses without sending and returns focus to Download ZIP
+            page.keyboard.press("Escape")
+            expect(page.locator("[data-testid=feedback-modal]")).to_have_count(0, timeout=3000)
+            act = page.evaluate("() => window.__clActive()")
+            print("focus after Escape:", act)
+            assert act and act.get("testid") == "download-btn", act
+            # reopen from the rail link, submit, and confirm what the mock inbox receives
+            page.evaluate("() => { window.__clFind().scrollTop = 0; }")
+            page.wait_for_timeout(200)
+            page.locator("[data-testid=feedback-open]").click()
+            page.wait_for_selector("[data-testid=feedback-modal]", timeout=3000)
+            page.wait_for_timeout(350)
+            page.locator("[data-testid=feedback-cat-feature]").click()
+            page.locator("[data-testid=feedback-text]").fill(long_note)
+            page.wait_for_timeout(120)
+            with page.expect_response(lambda r: r.url.split("?")[0].endswith("/feedback") and r.request.method == "POST", timeout=20000) as fresp:
+                page.locator("[data-testid=feedback-submit]").click()
+            print("feedback submit status:", fresp.value.status, fresp.value.text()[:80])
+            assert fresp.value.status == 200
+            page.wait_for_selector("[data-testid=feedback-success]", timeout=5000)
+            page.wait_for_timeout(250)
+            shot(page, "feedback_success_1440")
+            print("feedback success:", " ".join(page.locator("[data-testid=feedback-success]").inner_text().split()))
+            found = None
+            for _ in range(40):
+                with fb_store.lock:
+                    hits = [h["payload"] for h in fb_store.received if isinstance(h.get("payload"), dict) and h["payload"].get("message") == long_note]
+                if hits:
+                    found = hits[0]
+                    break
+                time.sleep(0.1)
+            assert found, [h["payload"] for h in fb_store.received]
+            print("mock inbox payload:", found)
+            assert found["category"] == "Feature idea" and found["app"] == "PanelCut" and found["version"] and found["submitted_at"], found
+            blob = json.dumps(found).lower()
+            for leak in (job_id.lower(), token.lower(), "@gmail.com", "filename", "panel_id"):
+                assert leak not in blob, (leak, found)
+            page.locator("[data-testid=feedback-done]").click()
+            expect(page.locator("[data-testid=feedback-modal]")).to_have_count(0, timeout=3000)
+            act = page.evaluate("() => window.__clActive()")
+            print("focus after closing success:", act)
+            assert act and act.get("testid") == "feedback-open", act
+            # every ZIP download re-opens the prompt
+            with page.expect_download(timeout=30000) as dl2_info:
+                page.locator("[data-testid=download-btn]").click()
+            dl2_info.value.save_as(str(QA / "downloaded_again.zip"))
+            page.wait_for_selector("[data-testid=feedback-modal]", timeout=6000)
+            print("feedback prompt re-opened on second download")
+            page.locator("[data-testid=feedback-dismiss]").click()
+            expect(page.locator("[data-testid=feedback-modal]")).to_have_count(0, timeout=3000)
+        elif feedback_disabled:
+            print("feedback is disabled on this server; checking it stays hidden")
+            page.wait_for_timeout(1300)
+            expect(page.locator("[data-testid=feedback-modal]")).to_have_count(0)
+            expect(page.locator("[data-testid=feedback-open]")).to_have_count(0)
+        else:
+            page.wait_for_timeout(1300)
+            if page.locator("[data-testid=feedback-modal]").count():
+                page.locator("[data-testid=feedback-dismiss]").click()
 
         # ------------------------------------------------------------ I. resume after reload
         step("I. resume via URL after reload")
@@ -402,9 +610,12 @@ def main():
         page.wait_for_selector("#cl-feed", timeout=45000)
         page.wait_for_timeout(900)
         kept_txt = page.locator("#cl-kept-big").inner_text()
-        print("resumed view kept:", kept_txt, "edited badges:", page.locator(".cl-badge-edited").count())
-        assert kept_txt == str(snap["stats"]["panels_total"])
-        assert page.locator(".cl-badge-edited").count() == 1
+        snap_after = snapshot(job_id, token)
+        expected_kept = sum(1 for p in snap_after["panels"] if not p["deleted"])
+        expected_edited = sum(1 for p in snap_after["panels"] if p["edited"])
+        print("resumed view kept:", kept_txt, "| expected:", expected_kept, "| edited badges:", page.locator(".cl-badge-edited").count(), "expected:", expected_edited)
+        assert kept_txt == str(expected_kept)
+        assert page.locator(".cl-badge-edited").count() == expected_edited
         acting = page.url
         assert f"job={job_id}" in acting and f"token={token}" in acting
         shot(page, "review_resumed_1440")
@@ -419,8 +630,8 @@ def main():
 
         # ------------------------------------------------------------ J. delete all → disabled export → restore-all
         step("J. delete all, export disabled, empty state restore-all")
-        total = snap["stats"]["panels_total"]
-        for pid in range(1, total + 1):
+        total = len(ids3)
+        for pid in ids3:
             btn = page.locator(f"[data-testid=delete-btn-{pid}]")
             expect(btn).to_be_visible(timeout=4000)
             btn.click()
@@ -484,6 +695,7 @@ def main():
         print("PAGE ERRORS:", errors[-8:])
         assert not errors, errors
         browser.close()
+        fb_httpd.shutdown()
         print("\nE2E FLOW: ALL CHECKS PASSED")
 
 

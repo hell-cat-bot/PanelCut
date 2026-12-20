@@ -255,12 +255,19 @@ def main():
               const r = window.__clFind();
               const R = (s) => { const e = r.querySelector(s); const b = e.getBoundingClientRect(); return { top: b.top, bottom: b.bottom, h: b.height }; };
               const btns = Array.from(r.querySelectorAll('.cl-bulk-actions .cl-btn')).map(e => { const b = e.getBoundingClientRect(); return { top: Math.round(b.top), bottom: Math.round(b.bottom), h: Math.round(b.height) }; });
-              return { kicker: R('.cl-bulk-copy .cl-kicker'), list: R('.cl-bulk-list'), contact: R('.cl-bulk-contact'), btns };
+              const lim = r.querySelector('.cl-limits').getBoundingClientRect();
+              const card = r.querySelector('.cl-bulk-card').getBoundingClientRect();
+              const foot = r.querySelector('.cl-footer').getBoundingClientRect();
+              return { kicker: R('.cl-bulk-copy .cl-kicker'), list: R('.cl-bulk-list'), contact: R('.cl-bulk-contact'), btns,
+                       gapLimitsBulk: card.top - lim.bottom, gapBulkFooter: foot.top - card.bottom };
             }""")
             print(f"[{vw}x{vh}] bulk alignment: contact {bulk['contact']['top']:.1f}..{bulk['contact']['bottom']:.1f} vs copy {bulk['kicker']['top']:.1f}..{bulk['list']['bottom']:.1f}; buttons {bulk['btns']}")
+            print(f"[{vw}x{vh}] bulk section gaps: limits->card {bulk['gapLimitsBulk']:.1f}px, card->footer {bulk['gapBulkFooter']:.1f}px")
             assert abs(bulk["contact"]["top"] - bulk["kicker"]["top"]) <= 2, bulk
             assert abs(bulk["contact"]["bottom"] - bulk["list"]["bottom"]) <= 2, bulk
             assert bulk["btns"][0]["top"] == bulk["btns"][1]["top"] and bulk["btns"][0]["h"] == bulk["btns"][1]["h"], bulk
+            assert bulk["gapLimitsBulk"] >= 48, bulk   # regression: orange card was flush against the dark stats section
+            assert bulk["gapBulkFooter"] >= 48, bulk
             init = pS.evaluate(SHELL_JS)
             assert init["appTop"] == 0 and init["appH"] == vh and init["navTop"] == 0, init
             for act in ("scroll-bulk", "scroll-what", "scroll-how", "scroll-top"):
@@ -453,7 +460,7 @@ def main():
         # ============================================================ 5. responsive views + overflow
         step("5. responsive screenshots + overflow checks")
         for (w, h, touch) in [(1024, 768, False), (768, 1024, False), (375, 812, True)]:
-            kw = {"viewport": {"width": w, "height": h}, "has_touch": touch, "is_mobile": touch, "device_scale_factor": 1}
+            kw = {"viewport": {"width": w, "height": h}, "has_touch": touch, "is_mobile": touch, "device_scale_factor": 1, "accept_downloads": True}
             ctx = browser.new_context(**kw)
             ctx.add_init_script(FIND_JS)
             page = new_page(ctx, logs, errors)
@@ -462,6 +469,9 @@ def main():
             shot(page, f"landing_{w}")
             print(f"[{w}] landing overflow:", ov)
             assert ov["rootSW"] <= ov["rootCW"] + 1 and ov["docSW"] <= ov["winW"] + 1, ov
+            bgap = page.evaluate("""() => { const r = window.__clFind(); const l = r.querySelector('.cl-limits').getBoundingClientRect(); const c = r.querySelector('.cl-bulk-card').getBoundingClientRect(); return Math.round(c.top - l.bottom); }""")
+            print(f"[{w}] limits->bulk gap: {bgap}px")
+            assert bgap >= 24, bgap
             page.evaluate("() => { const r = window.__clFind(); r.querySelector('#cl-upload').scrollIntoView({block:'start'}); }")
             page.wait_for_timeout(350)
             shot(page, f"upload_{w}")
@@ -534,6 +544,31 @@ def main():
             # close modal
             page.locator("[data-testid=crop-close]").click()
             expect(page.locator("[data-testid=crop-modal]")).to_have_count(0, timeout=4000)
+            # duplicate + feedback controls are present and sized for touch on every viewport
+            dup_box = page.locator(".cl-card [data-action=duplicate]").first.bounding_box()
+            print(f"[{w}] duplicate button box:", {k: round(v) for k, v in dup_box.items()})
+            assert dup_box and dup_box["width"] >= 43.5 and dup_box["height"] >= 43.5, dup_box
+            page.evaluate("() => { const r = window.__clFind(); r.scrollTop = 0; }")
+            page.wait_for_timeout(200)
+            fb_open = page.locator("[data-testid=feedback-open]")
+            if fb_open.is_visible():
+                fb_open.click()
+            else:
+                # phones hide the quick-tools rail card: the prompt still opens after a ZIP download
+                with page.expect_download(timeout=30000):
+                    page.locator("[data-testid=download-btn]").click()
+                print(f"[{w}] feedback prompt triggered by ZIP download")
+            expect(page.locator("[data-testid=feedback-modal]")).to_be_visible(timeout=6000)
+            page.wait_for_timeout(300)
+            fbi = page.evaluate("""() => { const r = window.__clFind(); const m = r.querySelector('[data-testid=feedback-modal]'); const b = m.getBoundingClientRect(); const cat = r.querySelector('.cl-feedback-cat').getBoundingClientRect(); return { x: Math.round(b.x), y: Math.round(b.y), w: Math.round(b.width), h: Math.round(b.height), vw: innerWidth, vh: innerHeight, sw: m.scrollWidth, cw: m.clientWidth, rootSW: r.scrollWidth, rootCW: r.clientWidth, catH: Math.round(cat.height) }; }""")
+            print(f"[{w}] feedback modal:", fbi)
+            assert fbi["x"] >= 0 and fbi["w"] <= fbi["vw"] + 0.5 and fbi["h"] <= fbi["vh"] + 0.5, fbi
+            assert fbi["sw"] <= fbi["cw"] + 1 and fbi["rootSW"] <= fbi["rootCW"] + 1, fbi
+            if touch:
+                assert fbi["catH"] >= 43.5, fbi
+            shot(page, f"feedback_{w}")
+            page.keyboard.press("Escape")
+            expect(page.locator("[data-testid=feedback-modal]")).to_have_count(0, timeout=3000)
             # scroll rail summary at top
             page.evaluate("() => { const r = window.__clFind(); r.scrollTop = 0; }")
             page.wait_for_timeout(200)

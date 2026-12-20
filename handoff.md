@@ -12,10 +12,10 @@
 
 | Field | Value |
 |---|---|
-| Date | 2026-12-19 |
+| Date | 2026-12-20 |
 | Phase | **v1.1 PanelCut complete locally; ready to commit + deploy** |
-| Current milestone | Original M1–M5 build + v1.1 rebrand/landing pass done; 22 pytest tests + 2 Playwright browser suites passing |
-| Next milestone | Commit + push → deploy/refresh on Streamlit Community Cloud Free → verify `st.App` `/api/*` routes + CCv2 + favicon on the real host |
+| Current milestone | Original M1–M5 build + v1.1 rebrand/landing pass + polish pass (duplicate panels, anonymous feedback popup, bulk-band spacing) done; 26 pytest tests + 2 Playwright browser suites passing |
+| Next milestone | Commit + push → deploy/refresh on Streamlit Community Cloud Free → verify `st.App` `/api/*` routes + CCv2 + favicon on the real host → activate FormSubmit once from the ayandeep76@gmail.com inbox |
 | Target host | Streamlit Community Cloud **Free** |
 | Entrypoint | `streamlit_app.py` (`st.App` ASGI wrapper around `ui_app.py`) |
 | Local run command | `streamlit run streamlit_app.py` |
@@ -349,6 +349,9 @@ Responses send `Cache-Control: no-store` (JSON/zip) or private cache for version
 | D17 | 2026-12-19 | `panelcut/assets/favicon.png` (256 px, drawn from the SVG brand mark) passed to `st.set_page_config(page_icon=…)` as a PIL image; landing hero art labels updated to user language (“Webtoon”, “bubbles removed”, “q95 export”) | Replaces the ✂ emoji tab icon with the real brand mark; keeps UI iconography hand-drawn SVG. |
 | D18 | 2026-12-19 | Fix: base element resets in `app.css` are zero-specificity `:where(#cl-app) :where(p, h1, ul, a, …)` so class rules on `p/h/ul/a` actually win; bulk contact box stretches to the copy column height (`align-items: stretch` + flex column) | The old ID-scoped reset (`#cl-app p { margin: 0 }`) silently beat every class margin/color — root cause of the hero CTA/note overlap, list-to-CTA crowding and the off-centre bulk email box. |
 | D19 | 2026-12-19 | Fix: `#cl-app` is the only scroll container. In-page jumps (`scrollRootToEl`) measure against `#cl-app` and call `root.scrollTo` — no `element.scrollIntoView` anywhere; every Streamlit wrapper is locked with `overflow: clip`; CCv2 component mounted with `height="stretch"` and `.st-key-panelcut_app { height: 100dvh }` instead of the old fixed `height=900` | `scrollIntoView` was scrolling Streamlit's overflow-hidden ancestors, shifting the shell up (blank block at bottom, nav gone, persisted across pages). Fixed `height=900` was a second scroll container and clipped viewports taller than 900 px. Regression-covered in `e2e_states.py` step 1b (1440×900 and 1920×1080). |
+| D20 | 2026-12-20 | Fix bulk band spacing: `.cl-bulk` had `padding: 0 0 76px`, leaving the vermilion card flush against the dark `.cl-limits` section; now `padding: 64px 0 76px` desktop (`36px 0 54px` ≤600 px) | User screenshot showed the contact section “stuck to the stats section”. Measured gap limits→card is now 64 px desktop / 36 px mobile, card→footer 76 px / 54 px; asserted in `e2e_states.py` (step 1b ≥ 48 px, responsive loop ≥ 24 px). |
+| D21 | 2026-12-20 | **Duplicate panels**: `PanelState` gains `master` (PNG stem, normally `file`), `copy_base`, `copy_no`; `to_dict()` adds `master` and `copy`. `POST /api/jobs/{id}/panels/{pid}/duplicate` inserts a copy right after the source; first duplicate renames the source `file` to `<base>_1.jpg` (`copy_no=1`) and names the copy `<base>_2.jpg`, later copies `_3`… Copies share the PNG master, inherit crop/rotation/merged/segments, start `deleted=False, rev=0`, get `id = max(id)+1`. Deleted source → 409 `panel_deleted`. Previews/rendering/export read `master`; manifest/ZIP use `file`. UI: labeled “Duplicate” button in card actions (`data-testid="duplicate-btn-<id>"`, icon-only 44 px on phones), copy badge “Copy N”, filename shown in card meta, toast + focus + scroll to the new card | User request: append an identical copy after the current panel with unique `_1`/`_2` names. Sharing the master avoids re-encoding and keeps the copy identical; numbering keeps ZIP names collision-free. Covered by API tests and `e2e_flow.py` step G2. |
+| D22 | 2026-12-20 | **Anonymous feedback after every ZIP download**: new `panelcut/feedback.py` forwards `{category, message}` as a FormSubmit-style JSON POST to `PANELCUT_FEEDBACK_WEBHOOK` (default `https://formsubmit.co/ajax/ayandeep76@gmail.com`; `off`/`none`/empty disables). Payload: category label, message, `app`, `version`, `submitted_at`, `_subject`, `_template: "table"`, `_captcha: "false"` — no job id/token/file names/client id. Server stores nothing; validates (4–1200 chars, control chars stripped, categories `feature|improve|bug|other`), rate-limits 3 per job / 600 s (429), returns 502 `feedback_failed` on delivery failure, 503 `feedback_unavailable` when disabled; logs only the category. Frontend modal auto-opens 900 ms after each successful ZIP download when `public_config().feedbackEnabled` (plus a “Share feedback” link in the review rail on ≥ tablet); clear toast on open, focus trap, Escape/backdrop close, focus restored to opener, char counter, category pills, success screen, error box with mailto fallback. On phones the rail quick-tools card is hidden so the post-download popup is the entry point | User request (“feedback popup after every zip download… how do I receive it?”). FormSubmit emails the note to ayandeep76@gmail.com; the first submission triggers a one-time activation email that must be clicked, otherwise the popup shows an error + `mailto:` fallback. `PANELCUT_FEEDBACK_WEBHOOK` allows Formspree/Zapier/custom or disabling. Automated tests use `tests/e2e/mock_feedback_server.py` so browser QA never sends real mail. |
 
 ---
 
@@ -361,6 +364,8 @@ Responses send `Cache-Control: no-store` (JSON/zip) or private cache for version
 - [x] **Hibernation/restart invalidates jobs gracefully** — expired/invalid `?job&token` shows the notice card (“That session expired or no longer exists…”) and strips the query string; a running job that disappears while polling hits the same handler.
 - [x] **375 px touch crop handles / modal** — coarse-pointer emulation: handles 44×44 px, modal 363×800 inside 375×812, canvas fit 241×260, no horizontal overflow on landing/processing/review at 375/768/1024.
 - [ ] **Real-device touch check** (optional) — emulation only so far; verify drag/resize feel on an actual phone.
+- [ ] **FormSubmit activation** — the default feedback webhook is FormSubmit's AJAX endpoint for ayandeep76@gmail.com. The very first submission sends an activation email to that inbox; click its confirmation link once. Until activated FormSubmit rejects the POST, so the popup shows “Couldn't send that just now. Email ayandeep76@gmail.com directly…” with a mailto link. If you'd rather not use FormSubmit, set `PANELCUT_FEEDBACK_WEBHOOK` to a Formspree/Zapier/custom JSON endpoint, or `off` to hide the popup and the rail link.
+- [ ] **Headline question (user asked for a recommendation)** — “Stop cropping. Start creating.” vs the current “One chapter in. Every panel out.” Recommendation given: keep “One chapter in. Every panel out.” as the hero (concrete, names the product's unit of value, pairs with the “panel” keyword and art) and keep “Less time cropping. More time creating.” as the “Why PanelCut” H2; “Stop cropping. Start creating.” duplicates that section's message and loses the panel keyword. No copy change made pending the user's call.
 
 ---
 
@@ -368,7 +373,7 @@ Responses send `Cache-Control: no-store` (JSON/zip) or private cache for version
 
 ### 7.1 Automated tests
 
-- `python -m pytest tests/ -q` → **22 passed** (core CLI regression, PNG masters/progress/cancel/pixel cap, validation, ordered-image merge, queue/busy/cancel/ETA, crop/rotate/delete/restore/export ZIP + manifest dims, TTL eviction, API envelopes).
+- `python -m pytest tests/ -q` → **26 passed** (core CLI regression, PNG masters/progress/cancel/pixel cap, validation, ordered-image merge, queue/busy/cancel/ETA, crop/rotate/delete/restore/export ZIP + manifest dims, TTL eviction, API envelopes, duplicate naming/edit-independence/export, feedback validation/forwarding/rate-limit/delivery failure/disabled/payload anonymity).
 - `node --check panelcut/assets/app.js` → clean.
 
 ### 7.2 Browser E2E (Playwright + Chromium, real server)
@@ -440,21 +445,40 @@ Verification:
 - New `e2e_states.py` step 1b passes at 1440×900 and 1920×1080: hero gaps (points→CTA ≥ 24 px, button→note ≥ 12 px; measured 32 px / 16 px), bulk contact alignment ±2 px, buttons equal height, shell fills viewport (`appTop 0`, `appH == innerHeight`), and after clicking Bulk / What / Why / brand-home the sticky nav stays at `navTop 0`, no ancestor outside `#cl-app` has scroll offset or vertical shift, `window.scrollY == 0`, and the footer is fully visible at the bottom of the page (max scroll).
 - Full `e2e_flow.py` + `e2e_states.py` re-run after the fixes: **ALL CHECKS PASSED**; visual screenshots re-reviewed at 1440×900, 1024×768, 768×1024, 375×812 (landing, studio, steps, limits, bulk, review, processing, busy, crop).
 
+### 7.7 Polish pass QA — bulk spacing, duplicate, feedback popup (2026-12-20, after D20–D22)
+
+- Bulk band: `.cl-bulk` top padding `0` → `64px` (`36px` mobile). Measured limits→card gap 64 px at 1440×900 / 1280×720 / 1024×768 / 768×1024 and 36 px at 375×812; card→footer 76 px / 54 px. Screenshot re-checked at 1440 and 375 — the orange card now breathes between the dark stats band and the footer.
+- Duplicate (API + browser):
+  - pytest: `test_duplicate_panel_naming_edits_and_export` (source renamed `_1`, copy `_2`, third `_3`, adjacency, shared `master`, independent crop/rotation, manifest/ZIP names + dims, deleted-source 409), plus feedback API tests.
+  - `e2e_flow.py` G2: duplicating panel 1 yields ids `[1, 4, 2, 3]` (new card immediately after source), names `page_001_panel_001_1.jpg` / `page_001_panel_001_2.jpg` sharing master `page_001_panel_001.jpg`, toast, “Copy 2” badge, filename in meta; editing the copy (crop 50 %×50 % → 400×431) leaves the source at 800×862 unedited; both previews load different sizes from the same master; duplicating the copy makes `_3` right after it (ids `[1, 4, 5, 2, 3]`); deleted bin shows no duplicate action. ZIP `panelcut_2_images.zip` holds 5 unique JPEGs in feed order (`_1`, `_2`, `_3`, …) + manifest with matching dims (copy 400×431, edited true; panel 3 680×820). Resume after reload shows 5 kept / 3 edited; delete-all → restore-all works over the sparse ids.
+  - Deleted view has no duplicate button; deleted source returns 409 `panel_deleted` (API test).
+- Feedback:
+  - Server started with `PANELCUT_FEEDBACK_WEBHOOK=http://127.0.0.1:8765/feedback` and the in-process `tests/e2e/mock_feedback_server.py` (no real mail). Connectivity probe counted as hit 1 of the 3/10 min rate limit.
+  - `e2e_flow.py` H2: after the ZIP download the popup auto-opens ~0.9 s later with focus on the textarea; submit disabled while empty/short; category pills toggle `aria-pressed`; counter `60 / 1200`; 12 Tabs stay inside the modal; Escape closes and restores focus to Download ZIP; re-opening from the rail link and submitting (HTTP 200 `{"ok":true}`) shows the success screen; the mock inbox received `{category: "Feature idea", message, app: "PanelCut", version: "1.1.0", submitted_at, _subject, _template, _captcha}` with no job id/token/email/filename; closing success returns focus to the rail link; a second ZIP download re-opens the prompt; “No thanks” dismisses it.
+  - `e2e_states.py` responsive loop: feedback modal fits and never overflows at 1024×768 (580×564), 768×1024 (748×1004) and 375×812 (363×800; opened via ZIP download because the quick-tools card is hidden on phones); category pills 44 px tall on coarse pointer; duplicate button 113×44 desktop / 44×44 on phones; Escape closes.
+  - Unit/API tests: `test_feedback_api_validation_forwarding_and_rate_limit` (auth 401, 422 on short/long/bad category, trimmed + control-char-cleaned message forwarded via monkeypatched `feedback.deliver`, 3 sends then 429 `feedback_rate_limited`), `test_feedback_delivery_failure_and_disable` (delivery error → 502 `feedback_failed` with mailto copy, `PANELCUT_FEEDBACK_WEBHOOK=off` → 503 `feedback_unavailable` and `public_config()["feedbackEnabled"]` false / true by default), `test_feedback_deliver_builds_anonymous_payload` (payload keys/labels/subject, no job/token/email/client fields, `{"success":"false"}` rejection and non-http URL rejection raise `FeedbackDeliveryError`).
+- Both suites re-run on fresh fixtures (`panelcut_e2e5` then final run on `panelcut_e2e6` after the last CSS/JS tweaks): **E2E FLOW: ALL CHECKS PASSED**, **E2E STATES: ALL CHECKS PASSED** (expected console entries only: three 422s + one 503 the states test triggers deliberately; zero page errors). `node --check` clean; `pytest` 26 passed.
+- Visual review: feedback modal desktop (1440/1024), success screen, mobile phone modal (375×812, buttons stacked, toast cleared on open), mobile card filename fits one line at 0.5 rem, desktop card actions `[Crop] [Duplicate] [Trash]`, bulk band spacing at 1440/375.
+
 ---
 
 ## 8. Deploy checklist (Streamlit Community Cloud Free)
 
 1. Push the repo root (the folder containing `streamlit_app.py`, `requirements.txt`, `.streamlit/config.toml`, `panelcut/`, and the core `*.py` modules) to GitHub. `tests/`, `.agents/`, `design-system/` are harmless; `.gitignore` excludes caches/QA outputs.
 2. On share.streamlit.io: **Create app → Deploy from GitHub** → repo/branch → Main file path `streamlit_app.py` → Python 3.11+ (3.12/3.13 fine) → Deploy. No secrets, no `packages.txt`.
-3. Smoke-check on Cloud: open `/api/health` (expect JSON `status: ok`, `queue_capacity: 6`), load the landing page (PanelCut favicon in the tab, fonts render as Anton/DM Sans/Instrument Serif/JetBrains Mono, no Streamlit chrome), upload a small image set → progress → review → crop → ZIP (expect `panelcut_<name>.zip`); then one 30–40 page PDF to observe ETA on Cloud CPU. Optionally click Home mid-run and confirm the queue returns to idle.
-4. If Cloud CPU is slower than the 0.42 s/MP prior, set `PANELCUT_SPEED_PRIOR` in the app’s Secrets/env (or edit `panelcut/config.py`) using the measured s/MP — ETA self-corrects via own-job blend + EMA regardless.
-5. Note: free apps hibernate after 12 h idle; in-flight jobs die on restart and the UI shows the expired-session notice with upload-again recovery.
+3. Smoke-check on Cloud: open `/api/health` (expect JSON `status: ok`, `queue_capacity: 6`), load the landing page (PanelCut favicon in the tab, fonts render as Anton/DM Sans/Instrument Serif/JetBrains Mono, no Streamlit chrome), upload a small image set → progress → review → crop → duplicate → ZIP (expect `panelcut_<name>.zip`) → feedback popup; then one 30–40 page PDF to observe ETA on Cloud CPU. Optionally click Home mid-run and confirm the queue returns to idle.
+4. Activate feedback delivery once: send a test note through the popup → FormSubmit emails a confirmation link to ayandeep76@gmail.com → click it. Subsequent notes arrive at that inbox (with the category as the subject). Until activation, the popup shows the friendly failure + mailto fallback. Prefer a different inbox/endpoint? Set `PANELCUT_FEEDBACK_WEBHOOK` (Formspree/Zapier/custom JSON webhook) or `off` to hide the feature.
+5. If Cloud CPU is slower than the 0.42 s/MP prior, set `PANELCUT_SPEED_PRIOR` in the app’s Secrets/env (or edit `panelcut/config.py`) using the measured s/MP — ETA self-corrects via own-job blend + EMA regardless.
+6. Note: free apps hibernate after 12 h idle; in-flight jobs die on restart and the UI shows the expired-session notice with upload-again recovery.
 
 Local equivalent for step 3:
 
 ```powershell
 $env:PANELCUT_DATA_DIR = "$env:TEMP\panelcut_qa_jobs"   # optional
+$env:PANELCUT_FEEDBACK_WEBHOOK = "http://127.0.0.1:8765/feedback"   # local mock; e2e_flow starts it in-process
 python -m streamlit run streamlit_app.py
+# in another terminal:
+$env:PANELCUT_QA_DIR = "$env:TEMP\panelcut_qa_fresh"
 python tests/e2e/make_fixtures.py
 python tests/e2e/e2e_flow.py
 python tests/e2e/e2e_states.py
@@ -469,12 +493,13 @@ python tests/e2e/e2e_states.py
 | `streamlit_app.py` | Cloud entrypoint: `st.App` + `/api` routes, middleware, lifespan. |
 | `ui_app.py` | Streamlit page: PNG favicon, `@font-face`s, chrome-hiding CSS, CCv2 mount (`panelcut_app`). |
 | `.streamlit/config.toml` | Server/theme/browser config. |
-| `panelcut/config.py` | Limits, TTL, queue, ETA/finalize constants, font whitelist, `VERSION = "1.1.0"`, `public_config()`. |
-| `panelcut/errors.py` | `ApiError` envelopes (422/401/404/409/411/413/503). |
+| `panelcut/config.py` | Limits, TTL, queue, ETA/finalize constants, feedback webhook/limits, font whitelist, `VERSION = "1.1.0"`, `public_config()`. |
+| `panelcut/errors.py` | `ApiError` envelopes (422/401/404/409/411/413/429/502/503). |
 | `panelcut/validation.py` | Authoritative upload validation + staging + options. |
-| `panelcut/media.py` | `crop_bounds`, rotation, preview variants, PNG masters, q95 export, manifest, ZIP. |
-| `panelcut/jobs.py` | `JobManager`: FIFO queue/worker, ETA, patch/restore/export/cancel/auth/TTL, janitor; `panelcut_*.zip` names. |
-| `panelcut/routes.py` | Starlette routes, `ApiGuardMiddleware`, security headers, error handler. |
+| `panelcut/media.py` | `crop_bounds`, rotation, preview variants, PNG masters, q95 export, manifest, ZIP (previews/export render from each panel’s `master`). |
+| `panelcut/jobs.py` | `JobManager`: FIFO queue/worker, ETA, patch/duplicate/restore/export/cancel/auth/TTL, feedback validation + rate limit, janitor; `panelcut_*.zip` names. |
+| `panelcut/feedback.py` | Anonymous feedback forwarding (`deliver`): JSON POST to `PANELCUT_FEEDBACK_WEBHOOK` (FormSubmit by default); nothing stored. |
+| `panelcut/routes.py` | Starlette routes (incl. `POST …/duplicate`, `POST …/feedback`), `ApiGuardMiddleware`, security headers, error handler. |
 | `panelcut/assets/app.html\|app.css\|app.js\|fonts/*\|favicon.png` | The PanelCut UI (self-contained, shadow DOM). |
-| `tests/e2e/` | Manual Playwright QA scripts + fixture generator (dev-only; `PANELCUT_QA_DIR` / `PANELCUT_URL`). |
+| `tests/e2e/` | Manual Playwright QA scripts + fixture generator + `mock_feedback_server.py` (dev-only; `PANELCUT_QA_DIR` / `PANELCUT_URL`). |
 | `requirements.txt`, `README.md`, `.gitignore` | Deployment + docs. |

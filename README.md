@@ -25,8 +25,10 @@ takes seconds.**
 The repo ships PanelCut, a free-hostable Streamlit web app around the same classical
 extractor (same algorithms, same defaults, no ML models). Users drop one PDF (≤ 40 pages)
 or 1–10 ordered JPG/PNG/WebP slides, watch real progress with an ETA, scroll/crop/rotate/
-delete/undo panels in a review studio, and download a ZIP of full-quality q95 JPEGs +
-`manifest.json`.
+duplicate/delete/undo panels in a review studio, and download a ZIP of full-quality q95
+JPEGs + `manifest.json`. After every ZIP download an optional anonymous feedback popup
+asks what to improve or build next; it is forwarded straight to the maker's inbox (no
+account, no storage).
 
 Need to cut more than one PDF at a time, batch a folder of chapters, or adapt PanelCut to
 your workflow? Email **ayandeep76@gmail.com** (also linked from the landing page's
@@ -44,6 +46,16 @@ Then open <http://localhost:8501>. Optional environment variables:
 |---|---|---|
 | `PANELCUT_DATA_DIR` (legacy alias `CUTLINE_DATA_DIR`) | OS temp dir + `panelcut_jobs/` | Ephemeral job storage (PNG masters, previews, cached ZIPs). |
 | `PANELCUT_SPEED_PRIOR` (legacy alias `CUTLINE_SPEED_PRIOR`) | `0.42` | Seconds per megapixel prior for ETA; adapts to real jobs automatically. |
+| `PANELCUT_FEEDBACK_WEBHOOK` | `https://formsubmit.co/ajax/ayandeep76@gmail.com` | Where the anonymous feedback popup POSTs its JSON (`category`, `message`, `app`, `version`, `submitted_at`, FormSubmit control fields). Set `off`/`none`/empty to hide the popup, or point it at any JSON webhook (Formspree, Zapier, your own endpoint). **FormSubmit sends a one-time activation email to ayandeep76@gmail.com on the first submission — click it once**, or delivery fails (the popup then shows a friendly error + mailto fallback). Feedback is never stored or logged by the app; only the category is logged if delivery fails. |
+
+### Duplicate panels
+
+Every panel card in the review studio has a **Duplicate** action. It inserts an identical
+copy directly after the source panel (same crop/rotation/stitch, rendered from the same
+lossless PNG master) and gives the group unique export names: the first duplicate renames
+the source to `<base>_1.jpg` and the copy to `<base>_2.jpg`, the next becomes `_3`, and so
+on. Copies are edited independently; the source is untouched. `manifest.json` and the ZIP
+list the same unique names in feed order.
 
 Deploy on **Streamlit Community Cloud (Free)**:
 
@@ -63,7 +75,9 @@ Notes for operators:
   `503 busy` screen with an ETA and can retry without re-picking files. One active job per browser.
 - Hard limits: 15 MiB per job, 1 PDF / 40 pages / 500 MP planned pages, or 10 images /
   36 MP each / 120 MP total; request bodies capped at 16 MiB.
-- The app has no accounts, database, or third-party calls at runtime; fonts are self-hosted.
+- The app has no accounts or database and makes no third-party calls at runtime except the
+  feedback note a user explicitly submits (forwarded to the maker's inbox via the webhook
+  above); fonts are self-hosted. Set `PANELCUT_FEEDBACK_WEBHOOK=off` to remove even that.
 - Web layer lives in `panelcut/` (backend modules, assets in `panelcut/assets/`); the
   Streamlit shell is `streamlit_app.py` + `ui_app.py`.
 

@@ -2,11 +2,20 @@
 
 const CONTACT_EMAIL = 'ayandeep76@gmail.com';
 const MAILTO_BULK = `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent('PanelCut bulk processing')}&body=${encodeURIComponent("Hi,\n\nI'd like to talk about processing more than one chapter with PanelCut.\n\nHow many chapters:\nWhat I'm making:\n\nThanks!")}`;
+const FEEDBACK_CATS = [
+  { key: 'feature', label: 'Feature idea' },
+  { key: 'improve', label: 'Improve workflow' },
+  { key: 'bug', label: 'Something broke' },
+  { key: 'other', label: 'Other' },
+];
+const FEEDBACK_MAX = 1200;
 
 const ICONS = {
   home: '<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"/>',
   mail: '<rect x="2" y="4" width="20" height="16" rx="2.5"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
   copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+  message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
   upload: '<path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
   fileText: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-4.5-4.5L5 21"/>',
@@ -59,6 +68,8 @@ const state = {
   display: { progress: 0, eta: 0, wait: 0, tProgress: 0, tEta: 0, tWait: 0, snapAt: 0, announced: -1 },
   proc: { mode: 'upload', snap: null, uploadPct: 0, uploadLoaded: 0, uploadTotal: 0, errors: 0, cancelling: false },
   crop: null,
+  feedback: null,
+  feedbackTimer: null,
   downloadBusy: false,
   toast: null,
   pending: new Set(),
@@ -869,6 +880,7 @@ function renderLandingStudio(opts = {}) {
 function renderLanding() {
   stopAllTimers();
   closeCrop({ restoreFocus: false, silent: true });
+  state.feedback = null;
   state.view = 'landing';
   root.dataset.view = 'landing';
   root.classList.remove('cl-modal-open');
@@ -1203,6 +1215,7 @@ function stopPollTimer() {
 function stopAllTimers() {
   stopPollTimer();
   stopTickTimer();
+  clearFeedbackTimer();
   if (state.uploadXhr) {
     const xhr = state.uploadXhr;
     state.uploadXhr = null;
@@ -1746,6 +1759,7 @@ function railHTML() {
         <li>${icon('download', 15)} <span>ZIP holds full-quality JPEGs (q95) plus manifest.json.</span></li>
       </ul>
       <p class="cl-rail-expiry">${icon('clock', 14)} <span>Files auto-delete after ${ttl} min idle</span></p>
+      ${state.cfg.feedbackEnabled === false ? '' : `<button type="button" class="cl-rail-feedback" data-action="feedback-open" data-testid="feedback-open">${icon('message', 14)} <span>Share feedback</span></button>`}
     </section>
   </aside>`;
 }
@@ -1756,11 +1770,13 @@ function panelCardHTML(p) {
   const badges = [
     p.merged ? `<span class="cl-badge cl-badge-merged">${icon('layers', 11)} Merged</span>` : '',
     p.edited ? `<span class="cl-badge cl-badge-edited">Edited</span>` : '',
+    p.copy && p.copy > 1 ? `<span class="cl-badge cl-badge-copy">Copy ${p.copy}</span>` : '',
     isDeleted ? `<span class="cl-badge cl-badge-deleted">In trash</span>` : '',
   ].join('');
   const actionButtons = deletedView
     ? `<button type="button" class="cl-btn cl-btn-small cl-btn-card cl-btn-restore" data-action="restore" data-id="${p.id}" data-testid="restore-btn-${p.id}">${icon('undo', 15)} <span>Restore panel</span></button>`
     : `<button type="button" class="cl-btn cl-btn-small cl-btn-card cl-crop-btn" data-action="crop" data-id="${p.id}" data-testid="crop-btn-${p.id}" aria-label="Crop or rotate panel ${pad2(p.id)}">${icon('crop', 15)} <span>Crop</span></button>
+       <button type="button" class="cl-btn cl-btn-small cl-btn-card cl-dup-btn" data-action="duplicate" data-id="${p.id}" data-testid="duplicate-btn-${p.id}" aria-label="Duplicate panel ${pad2(p.id)}" title="Duplicate panel ${pad2(p.id)}">${icon('copy', 15)} <span>Duplicate</span></button>
        <button type="button" class="cl-icon-btn cl-icon-btn-danger cl-del-btn" data-action="delete" data-id="${p.id}" data-testid="delete-btn-${p.id}" aria-label="Delete panel ${pad2(p.id)}" title="Delete panel ${pad2(p.id)}">${icon('trash', 17)}</button>`;
   const media = deletedView
     ? `<div class="cl-card-media cl-card-media-static">
@@ -1784,6 +1800,7 @@ function panelCardHTML(p) {
             <div class="cl-card-meta">
               <span>${sourceLabel}</span><span class="cl-dot" aria-hidden="true">·</span><span>${fmtDims(p.width, p.height)} px</span>
               ${badges}
+              ${p.file ? `<span class="cl-card-file" data-testid="card-file-${p.id}">${esc(p.file)}</span>` : ''}
             </div>
           </div>
         </div>
@@ -1828,6 +1845,7 @@ function enterReview(snap) {
   state.stats = Object.assign({}, snap.stats || {});
   state.jobRev = snap.rev || 0;
   state.filter = keptPanels().length || !deletedPanels().length ? 'kept' : 'kept';
+  state.feedback = null;
   state.view = 'review';
   root.dataset.view = 'review';
   root.classList.remove('cl-modal-open');
@@ -2017,6 +2035,56 @@ async function undoDelete(id) {
   await restorePanel(id, { silentUndo: true });
 }
 
+async function duplicatePanel(id) {
+  if (state.view !== 'review' || state.filter !== 'kept') return;
+  if (state.pending.has(`dup-${id}`)) return;
+  const src = getPanel(id);
+  if (!src || src.deleted) return;
+  state.pending.add(`dup-${id}`);
+  updateReviewChrome();
+  const btn = root.querySelector(`.cl-card[data-panel-id="${id}"] [data-action="duplicate"]`);
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch(withToken(jobUrl(`/panels/${encodeURIComponent(id)}/duplicate`)), {
+      method: 'POST',
+      cache: 'no-store',
+    });
+    if (res.status === 404) {
+      const e = await readError(res, 'This session has expired.');
+      handleExpired(e.message);
+      return;
+    }
+    if (!res.ok) {
+      const e = await readError(res, 'Could not duplicate that panel. Try again.');
+      throw new Error(e.message);
+    }
+    const data = await res.json();
+    if (Array.isArray(data.panels)) state.panels = data.panels;
+    if (data.stats) state.stats = Object.assign({}, state.stats, data.stats);
+    if (typeof data.rev === 'number') state.jobRev = data.rev;
+    renderFeed({ preserveScroll: true });
+    updateReviewChrome();
+    const newId = data.new_panel_id;
+    const newCard = root.querySelector(`.cl-card[data-panel-id="${newId}"]`);
+    if (newCard) {
+      scrollRootToEl(newCard, { block: 'start' });
+      const dup = newCard.querySelector('[data-action="duplicate"]');
+      if (dup) { try { dup.focus({ preventScroll: true }); } catch (_e) { /* ignore */ } }
+    }
+    const newP = getPanel(newId);
+    const newName = newP && newP.file ? String(newP.file).replace(/\.jpg$/i, '') : '';
+    showToast(`Panel ${pad2(id)} duplicated${newName ? ` as ${newName}.jpg` : ''} — placed right after it.`, { type: 'success', duration: 3800 });
+    announce(`Panel ${pad2(id)} duplicated. The copy sits right after it.`);
+  } catch (err) {
+    if (btn) btn.disabled = false;
+    if (err.expired) { handleExpired(err.message); return; }
+    showToast(err.message || 'Could not duplicate that panel. Try again.', { type: 'error' });
+  } finally {
+    state.pending.delete(`dup-${id}`);
+    updateReviewChrome();
+  }
+}
+
 async function restorePanel(id, opts = {}) {
   const p = getPanel(id);
   if (!p || !p.deleted) return;
@@ -2136,10 +2204,235 @@ async function downloadZip() {
     a.remove();
     window.setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_e) { /* ignore */ } }, 15000);
     showToast(`ZIP ready — ${kept} panel${kept === 1 ? '' : 's'} exported as q95 JPEGs.`, { type: 'success' });
+    scheduleFeedbackPrompt();
   } catch (err) {
     showToast(err.message || 'Download failed. Check your connection and try again.', { type: 'error' });
   } finally {
     setDownloadBusy(false, 'Download ZIP');
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* feedback modal                                                      */
+/* ------------------------------------------------------------------ */
+function clearFeedbackTimer() {
+  if (state.feedbackTimer) {
+    window.clearTimeout(state.feedbackTimer);
+    state.feedbackTimer = null;
+  }
+}
+
+function scheduleFeedbackPrompt() {
+  if (state.cfg.feedbackEnabled === false) return;
+  const jobId = state.job && state.job.id;
+  clearFeedbackTimer();
+  state.feedbackTimer = window.setTimeout(() => {
+    state.feedbackTimer = null;
+    if (state.view === 'review' && state.job && state.job.id === jobId && !state.crop && !state.feedback) {
+      const dl = root.querySelector('#cl-download-btn');
+      openFeedback({ trigger: 'download', opener: dl && root.contains(dl) ? dl : null });
+    }
+  }, 900);
+}
+
+function feedbackMailto(message, category) {
+  const cat = FEEDBACK_CATS.find((c) => c.key === category) || FEEDBACK_CATS[FEEDBACK_CATS.length - 1];
+  const body = (message || '').trim() || `What I'd like to see next:\n\nWhat felt clunky:\n\n`;
+  return `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent(`PanelCut feedback — ${cat.label}`)}&body=${encodeURIComponent(body)}`;
+}
+
+function feedbackHTML() {
+  const fb = state.feedback;
+  const max = state.cfg.feedbackMaxChars || FEEDBACK_MAX;
+  if (!fb) return '';
+  if (fb.done) {
+    return `<div class="cl-modal-backdrop" id="cl-feedback-backdrop">
+      <div class="cl-modal cl-feedback-modal" role="dialog" aria-modal="true" aria-labelledby="cl-feedback-title" data-testid="feedback-modal">
+        <header class="cl-modal-head">
+          <div>
+            <p class="cl-kicker">PanelCut feedback</p>
+            <h2 class="cl-modal-title" id="cl-feedback-title">Note sent.</h2>
+          </div>
+          <button type="button" class="cl-icon-btn cl-modal-close" data-action="feedback-close" aria-label="Close feedback" data-testid="feedback-close-x">${icon('x', 20)}</button>
+        </header>
+        <div class="cl-feedback-body">
+          <div class="cl-feedback-done" data-testid="feedback-success">
+            <span class="cl-feedback-done-icon">${icon('check', 27)}</span>
+            <h3>Got it — thank you.</h3>
+            <p>Your note is on its way to the maker’s inbox. If you’d like a reply, email <a href="${feedbackMailto('', 'other')}">${CONTACT_EMAIL}</a> — otherwise it’s read anonymously.</p>
+          </div>
+          <div class="cl-feedback-actions">
+            <button type="button" class="cl-btn cl-btn-primary" data-action="feedback-close" data-testid="feedback-done">Back to my panels</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }
+  const cats = FEEDBACK_CATS.map((c) => `<button type="button" class="cl-feedback-cat" data-action="feedback-category" data-cat="${c.key}" aria-pressed="${fb.category === c.key}" data-testid="feedback-cat-${c.key}">${esc(c.label)}</button>`).join('');
+  const err = fb.error ? `<div class="cl-feedback-error" role="alert" data-testid="feedback-error"><span>${esc(fb.error)}</span>${fb.message.trim() ? `<a href="${esc(feedbackMailto(fb.message, fb.category))}">Email it instead — ${CONTACT_EMAIL}</a>` : ''}</div>` : '';
+  const count = `${fb.message.length} / ${max}`;
+  return `<div class="cl-modal-backdrop" id="cl-feedback-backdrop">
+    <div class="cl-modal cl-feedback-modal" role="dialog" aria-modal="true" aria-labelledby="cl-feedback-title" data-testid="feedback-modal">
+      <header class="cl-modal-head">
+        <div>
+          <p class="cl-kicker">Feedback · optional</p>
+          <h2 class="cl-modal-title" id="cl-feedback-title">What should PanelCut do next?</h2>
+        </div>
+        <button type="button" class="cl-icon-btn cl-modal-close" data-action="feedback-close" aria-label="Close feedback" data-testid="feedback-close-x" ${fb.sending ? 'disabled' : ''}>${icon('x', 20)}</button>
+      </header>
+      <div class="cl-feedback-body">
+        <p class="cl-feedback-lead">Your ZIP is on its way. While it saves: what’s missing, what felt clunky, or what would you add next? Every note is read and shapes what gets built.</p>
+        ${err}
+        <div>
+          <span class="cl-feedback-label" id="cl-feedback-kind-label">What kind of note is this?</span>
+          <div class="cl-feedback-cats" role="group" aria-labelledby="cl-feedback-kind-label">${cats}</div>
+        </div>
+        <div>
+          <label class="cl-feedback-label" for="cl-feedback-text">Your note</label>
+          <textarea class="cl-feedback-text" id="cl-feedback-text" data-testid="feedback-text" maxlength="${max}" rows="5" placeholder="What would make PanelCut better for you?" aria-describedby="cl-feedback-count" ${fb.sending ? 'disabled' : ''}>${esc(fb.message)}</textarea>
+          <div class="cl-feedback-text-foot"><span>Feature requests, workflow gripes, bugs — all welcome.</span><span id="cl-feedback-count" data-testid="feedback-count" aria-live="polite">${count}</span></div>
+        </div>
+        <p class="cl-feedback-privacy">${icon('shield', 15)} <span>Anonymous — no name, email, or files are attached. Only your category, note and app version are sent to the maker’s inbox via FormSubmit.</span></p>
+        <div class="cl-feedback-actions">
+          <button type="button" class="cl-btn cl-btn-ghost" data-action="feedback-close" data-testid="feedback-dismiss" ${fb.sending ? 'disabled' : ''}>No thanks</button>
+          <button type="button" class="cl-btn cl-btn-primary" data-action="feedback-submit" id="cl-feedback-submit" data-testid="feedback-submit" ${fb.sending || fb.message.trim().length < 4 ? 'disabled' : ''}>${icon('send', 16)} <span>${fb.sending ? 'Sending…' : 'Send feedback'}</span></button>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderFeedbackModal(focusSel) {
+  if (!state.feedback) return;
+  overlayEl.innerHTML = feedbackHTML();
+  updateFeedbackUI();
+  if (focusSel) {
+    window.setTimeout(() => {
+      const el = overlayEl.querySelector(focusSel);
+      if (el && state.feedback) { try { el.focus({ preventScroll: true }); } catch (_e) { /* ignore */ } }
+    }, 30);
+  }
+}
+
+function updateFeedbackUI() {
+  const fb = state.feedback;
+  if (!fb || fb.done) return;
+  const modal = overlayEl.querySelector('.cl-feedback-modal');
+  if (!modal) return;
+  modal.querySelectorAll('.cl-feedback-cat').forEach((b) => {
+    b.setAttribute('aria-pressed', String(b.dataset.cat === fb.category));
+    b.disabled = !!fb.sending;
+  });
+  const ta = modal.querySelector('#cl-feedback-text');
+  if (ta && ta.disabled !== !!fb.sending) ta.disabled = !!fb.sending;
+  const counter = modal.querySelector('#cl-feedback-count');
+  if (counter) counter.textContent = `${fb.message.length} / ${state.cfg.feedbackMaxChars || FEEDBACK_MAX}`;
+  const submit = modal.querySelector('#cl-feedback-submit');
+  if (submit) {
+    submit.disabled = !!fb.sending || fb.message.trim().length < 4;
+    submit.innerHTML = `${icon('send', 16)} <span>${fb.sending ? 'Sending…' : 'Send feedback'}</span>`;
+  }
+  modal.querySelectorAll('[data-action="feedback-close"]').forEach((b) => { b.disabled = !!fb.sending; });
+}
+
+function openFeedback(opts = {}) {
+  if (state.view !== 'review' || state.crop || state.feedback) return;
+  if (state.cfg.feedbackEnabled === false) return;
+  clearFeedbackTimer();
+  clearToast();
+  const active = activeEl();
+  const opener = opts.opener || (active && root.contains(active) ? active : null);
+  state.feedback = {
+    opener,
+    savedScroll: root.scrollTop,
+    trigger: opts.trigger || 'manual',
+    category: 'feature',
+    message: '',
+    sending: false,
+    error: '',
+    done: false,
+  };
+  root.classList.add('cl-modal-open');
+  if (viewEl) viewEl.inert = true;
+  renderFeedbackModal('#cl-feedback-text');
+}
+
+function closeFeedback(opts = {}) {
+  const fb = state.feedback;
+  if (!fb) return;
+  if (fb.sending && opts.force !== true) return;
+  state.feedback = null;
+  overlayEl.innerHTML = '';
+  root.classList.remove('cl-modal-open');
+  if (viewEl) viewEl.inert = false;
+  if (!opts.silent && typeof fb.savedScroll === 'number' && state.view === 'review') root.scrollTop = fb.savedScroll;
+  if (!opts.silent && opts.restoreFocus !== false) {
+    if (fb.opener && fb.opener.isConnected && root.contains(fb.opener)) {
+      try { fb.opener.focus({ preventScroll: true }); return; } catch (_e) { /* ignore */ }
+    }
+    const dl = root.querySelector('#cl-download-btn');
+    if (dl && state.view === 'review') { try { dl.focus({ preventScroll: true }); } catch (_e) { /* ignore */ } }
+  }
+}
+
+function setFeedbackCategory(cat) {
+  const fb = state.feedback;
+  if (!fb || fb.sending || fb.done) return;
+  if (!FEEDBACK_CATS.some((c) => c.key === cat)) return;
+  fb.category = cat;
+  if (fb.error) { fb.error = ''; renderFeedbackModal('[data-testid="feedback-cat-' + cat + '"]'); return; }
+  updateFeedbackUI();
+}
+
+async function submitFeedback() {
+  const fb = state.feedback;
+  if (!fb || fb.sending || fb.done) return;
+  const ta = overlayEl.querySelector('#cl-feedback-text');
+  if (ta) fb.message = ta.value;
+  const max = state.cfg.feedbackMaxChars || FEEDBACK_MAX;
+  fb.message = fb.message.slice(0, max);
+  if (fb.message.trim().length < 4) {
+    fb.error = 'Add a few more words so the note is useful.';
+    renderFeedbackModal('#cl-feedback-text');
+    return;
+  }
+  fb.sending = true;
+  fb.error = '';
+  updateFeedbackUI();
+  try {
+    const res = await fetch(withToken(jobUrl('/feedback')), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify({ category: fb.category, message: fb.message }),
+      cache: 'no-store',
+    });
+    if (!state.feedback) return;
+    let data = null;
+    try { data = await res.json(); } catch (_e) { data = null; }
+    if (res.status === 404) {
+      const msg = (data && data.error && data.error.message) || 'This session expired.';
+      state.feedback.sending = false;
+      state.feedback.error = msg;
+      renderFeedbackModal('#cl-feedback-text');
+      return;
+    }
+    if (!res.ok) {
+      const msg = (data && data.error && data.error.message) || 'Couldn’t send feedback right now. Try again, or email it instead.';
+      state.feedback.sending = false;
+      state.feedback.error = msg;
+      renderFeedbackModal('#cl-feedback-text');
+      return;
+    }
+    state.feedback.sending = false;
+    state.feedback.done = true;
+    state.feedback.error = '';
+    renderFeedbackModal('[data-testid="feedback-done"]');
+    announce('Feedback sent. Thank you.');
+  } catch (_err) {
+    if (!state.feedback) return;
+    state.feedback.sending = false;
+    state.feedback.error = 'Couldn’t reach the server. Check your connection, or email it instead.';
+    renderFeedbackModal('#cl-feedback-text');
   }
 }
 
@@ -2600,7 +2893,8 @@ function scrollToSel(sel, opts) {
 function onRootClick(e) {
   // modal backdrop click closes only when clicking the backdrop itself
   if (e.target && e.target.classList && e.target.classList.contains('cl-modal-backdrop')) {
-    closeCrop();
+    if (state.crop) closeCrop();
+    else if (state.feedback) closeFeedback();
     return;
   }
   const target = e.target && e.target.closest ? e.target.closest('[data-action]') : null;
@@ -2650,9 +2944,14 @@ function onRootClick(e) {
   if (action === 'new-upload') { newUpload(); return; }
   if (action === 'filter') { changeFilter(target.dataset.filter); return; }
   if (action === 'crop') { openCrop(Number(target.dataset.id)); return; }
+  if (action === 'duplicate') { duplicatePanel(Number(target.dataset.id)); return; }
   if (action === 'delete') { deletePanel(Number(target.dataset.id)); return; }
   if (action === 'restore') { restorePanel(Number(target.dataset.id)); return; }
   if (action === 'restore-all') { restoreAll(); return; }
+  if (action === 'feedback-open') { openFeedback({ trigger: 'manual', opener: target }); return; }
+  if (action === 'feedback-close') { closeFeedback(); return; }
+  if (action === 'feedback-category') { setFeedbackCategory(target.dataset.cat); return; }
+  if (action === 'feedback-submit') { submitFeedback(); return; }
   if (action === 'download-zip') { downloadZip(); return; }
   if (action === 'toast-action') {
     const t = state.toast;
@@ -2696,6 +2995,13 @@ function onRootChange(e) {
   }
 }
 
+function onRootInput(e) {
+  const t = e.target;
+  if (!t || !state.feedback || t.id !== 'cl-feedback-text') return;
+  state.feedback.message = t.value;
+  updateFeedbackUI();
+}
+
 function onRootKeyDown(e) {
   if (state.crop) {
     if (e.key === 'Escape') { e.preventDefault(); closeCrop(); return; }
@@ -2709,13 +3015,18 @@ function onRootKeyDown(e) {
 }
 
 function onWindowKeyDown(e) {
-  if (!state.crop) return;
-  if (e.key === 'Escape') { e.preventDefault(); closeCrop(); return; }
+  if (!state.crop && !state.feedback) return;
+  if (e.key === 'Escape') {
+    e.preventDefault();
+    if (state.crop) closeCrop();
+    else closeFeedback();
+    return;
+  }
   if (e.key === 'Tab') {
     const modal = overlayEl.querySelector('.cl-modal');
     if (!modal) return;
     const current = activeEl();
-    const focusables = Array.from(modal.querySelectorAll('button:not([disabled]), input:not([disabled]), [tabindex="0"]')).filter((el) => el.offsetParent !== null || el === current);
+    const focusables = Array.from(modal.querySelectorAll('button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex="0"]')).filter((el) => el.offsetParent !== null || el === current);
     if (!focusables.length) { e.preventDefault(); return; }
     const active = current;
     const idx = focusables.indexOf(active);
@@ -2831,6 +3142,7 @@ function init() {
 
   root.onclick = onRootClick;
   root.onchange = onRootChange;
+  root.oninput = onRootInput;
   root.onkeydown = onRootKeyDown;
   root.ondragstart = onRootDragStart;
   root.ondragover = onRootDragOver;
@@ -2871,7 +3183,7 @@ function cleanup() {
   revokeFileUrls();
   if (overlayEl) overlayEl.innerHTML = '';
   if (root) {
-    root.onclick = null; root.onchange = null; root.onkeydown = null;
+    root.onclick = null; root.onchange = null; root.oninput = null; root.onkeydown = null;
     root.ondragstart = null; root.ondragover = null; root.ondragleave = null; root.ondrop = null; root.ondragend = null;
     root.onpointerdown = null; root.onpointermove = null; root.onpointerup = null; root.onpointercancel = null;
     root.onscroll = null;
