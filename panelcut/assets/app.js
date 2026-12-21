@@ -274,7 +274,13 @@ function announce(msg) {
 /* ------------------------------------------------------------------ */
 /* API + URL helpers                                                   */
 /* ------------------------------------------------------------------ */
-function apiBase() { return new URL('/api/', window.location.origin).href; }
+function apiBase() {
+  // Community Cloud mounts the app under a base path (e.g. /~/+/), so resolve
+  // API calls against the page's own directory instead of the domain root.
+  const path = String(window.location.pathname || '/');
+  const dir = path.endsWith('/') ? path : path.replace(/[^/]*$/, '');
+  return new URL('api/', `${window.location.origin}${dir}`).href;
+}
 function apiUrl(path) { return new URL(path, apiBase()).href; }
 function jobUrl(suffix = '') {
   return apiUrl(`jobs/${encodeURIComponent(state.job.id)}${suffix}`);

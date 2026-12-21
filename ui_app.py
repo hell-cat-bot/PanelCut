@@ -32,23 +32,23 @@ st.html(
     <style>
       @font-face {
         font-family: "Anton"; font-style: normal; font-weight: 400; font-display: swap;
-        src: url("/api/assets/fonts/anton-400.woff2") format("woff2");
+        src: url("api/assets/fonts/anton-400.woff2") format("woff2");
       }
       @font-face {
         font-family: "DM Sans"; font-style: normal; font-weight: 100 1000; font-display: swap;
-        src: url("/api/assets/fonts/dm-sans.woff2") format("woff2");
+        src: url("api/assets/fonts/dm-sans.woff2") format("woff2");
       }
       @font-face {
         font-family: "DM Sans"; font-style: italic; font-weight: 100 1000; font-display: swap;
-        src: url("/api/assets/fonts/dm-sans-italic.woff2") format("woff2");
+        src: url("api/assets/fonts/dm-sans-italic.woff2") format("woff2");
       }
       @font-face {
         font-family: "Instrument Serif"; font-style: italic; font-weight: 400; font-display: swap;
-        src: url("/api/assets/fonts/instrument-serif-italic.woff2") format("woff2");
+        src: url("api/assets/fonts/instrument-serif-italic.woff2") format("woff2");
       }
       @font-face {
         font-family: "JetBrains Mono"; font-style: normal; font-weight: 400 800; font-display: swap;
-        src: url("/api/assets/fonts/jetbrains-mono.woff2") format("woff2");
+        src: url("api/assets/fonts/jetbrains-mono.woff2") format("woff2");
       }
       html { color-scheme: light; }
       html, body {
