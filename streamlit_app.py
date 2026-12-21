@@ -23,6 +23,8 @@ from panelcut.routes import (
 )
 
 APP_DIR = Path(__file__).resolve().parent
+# Entrypoint file is monitored by Community Cloud for full redeploys/reboots;
+# touching it intentionally forces the running process to reload panelcut.*.
 
 
 @asynccontextmanager
