@@ -1249,9 +1249,8 @@ function cancelUploadRun(notifyServer) {
   }
   if (notifyServer && run.uploadId && run.uploadToken) {
     try {
-      fetch(apiUrl(`uploads/${encodeURIComponent(run.uploadId)}`), {
+      fetch(apiUrl(`uploads/${encodeURIComponent(run.uploadId)}?token=${encodeURIComponent(run.uploadToken)}`), {
         method: 'DELETE',
-        headers: { 'x-job-token': run.uploadToken },
         cache: 'no-store',
         keepalive: true,
       }).catch(() => {});
@@ -1295,14 +1294,15 @@ function finishUploadFailure(run, status, data, totalBytes, fallbackMessage) {
   returnToLandingWithError(message);
 }
 
-function sendUploadChunk(url, token, form, run, onProgress) {
+function sendUploadChunk(url, form, run, onProgress) {
   return new Promise((resolve) => {
     const xhr = new XMLHttpRequest();
     let settled = false;
     run.xhr = xhr;
     state.uploadXhr = xhr;
     xhr.open('POST', url);
-    if (token) xhr.setRequestHeader('x-job-token', token);
+    // The upload token travels in the query string, not a custom header:
+    // Cloud's front proxy answers requests carrying an unknown header with a 500.
     xhr.responseType = 'json';
     xhr.timeout = UPLOAD_REQUEST_TIMEOUT_MS;
     xhr.upload.onprogress = (e) => {
@@ -1354,10 +1354,10 @@ async function runChunkedUpload(files, meta, totalBytes, run) {
         } else {
           form.append('file_index', String(fi));
           form.append('chunk_index', String(chunkIndex));
-          url = apiUrl(`uploads/${encodeURIComponent(uploadId)}`);
+          url = apiUrl(`uploads/${encodeURIComponent(uploadId)}?token=${encodeURIComponent(token)}`);
         }
         const baseSent = bytesBeforeFile + start;
-        const res = await sendUploadChunk(url, first ? null : token, form, run, (loaded) => {
+        const res = await sendUploadChunk(url, form, run, (loaded) => {
           const sent = baseSent + Math.min(loaded, chunkBytes);
           state.proc.uploadLoaded = sent;
           state.proc.uploadTotal = totalBytes;
