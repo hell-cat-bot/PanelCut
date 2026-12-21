@@ -57,6 +57,7 @@ const state = {
   landingError: '',
   dragFileId: null,
   uploadXhr: null,
+  uploadRun: null,
   job: null,             // { id, token }
   snapshot: null,        // latest server snapshot
   panels: [],
@@ -1221,6 +1222,7 @@ function stopAllTimers() {
   stopPollTimer();
   stopTickTimer();
   clearFeedbackTimer();
+  cancelUploadRun(true);
   if (state.uploadXhr) {
     const xhr = state.uploadXhr;
     state.uploadXhr = null;
@@ -1228,9 +1230,174 @@ function stopAllTimers() {
   }
 }
 
+function cancelUploadRun(notifyServer) {
+  const run = state.uploadRun;
+  state.uploadRun = null;
+  if (!run) return;
+  run.cancelled = true;
+  if (run.xhr) {
+    const xhr = run.xhr;
+    run.xhr = null;
+    if (state.uploadXhr === xhr) state.uploadXhr = null;
+    try { xhr.abort(); } catch (_e) { /* ignore */ }
+  }
+  if (notifyServer && run.uploadId && run.uploadToken) {
+    try {
+      fetch(apiUrl(`uploads/${encodeURIComponent(run.uploadId)}`), {
+        method: 'DELETE',
+        headers: { 'x-job-token': run.uploadToken },
+        cache: 'no-store',
+        keepalive: true,
+      }).catch(() => {});
+    } catch (_e) { /* ignore */ }
+  }
+}
+
 function stopPolling() { stopPollTimer(); }
 
 function setBusyUploading(flag) { root.dataset.busy = flag ? 'true' : 'false'; }
+
+/* Uploads are sent in small chunks: Streamlit Community Cloud's front proxy
+   rejects any single request body over 1 MiB before it reaches the app. */
+const UPLOAD_CHUNK_BYTES = 512 * 1024;
+const UPLOAD_REQUEST_TIMEOUT_MS = 60000;
+
+function uploadErrorMessage(status, data, totalBytes) {
+  if (data && data.error && data.error.message) return data.error.message;
+  if (status === 413) {
+    return totalBytes > maxBytes()
+      ? `That upload is over the ${state.cfg.maxUploadMb || 15} MB limit. Trim the PDF or remove a few images, then try again.`
+      : 'The server refused that upload as too large. Refresh the page and try again.';
+  }
+  return `Upload failed (HTTP ${status || 'error'}). Try again.`;
+}
+
+function finishUploadFailure(run, status, data, totalBytes, fallbackMessage) {
+  if (state.uploadRun !== run) return;
+  if (status === 503 && data) {
+    const eta = data.eta_seconds || (data.error && data.error.eta_seconds);
+    state.busy = {
+      eta_seconds: Number(eta) || 0,
+      message: (data.error && data.error.message) || 'Server busy. The queue is full right now.',
+    };
+    cancelUploadRun(true);
+    renderBusy();
+    return;
+  }
+  const message = fallbackMessage || uploadErrorMessage(status, data, totalBytes);
+  cancelUploadRun(true);
+  returnToLandingWithError(message);
+}
+
+function sendUploadChunk(url, token, form, run, onProgress) {
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+    run.xhr = xhr;
+    state.uploadXhr = xhr;
+    xhr.open('POST', url);
+    if (token) xhr.setRequestHeader('x-job-token', token);
+    xhr.responseType = 'json';
+    xhr.timeout = UPLOAD_REQUEST_TIMEOUT_MS;
+    xhr.upload.onprogress = (e) => {
+      if (state.uploadRun !== run || !e.lengthComputable) return;
+      onProgress(e.loaded);
+    };
+    const settle = (kind) => {
+      if (settled) return;
+      settled = true;
+      if (run.xhr === xhr) run.xhr = null;
+      if (state.uploadXhr === xhr) state.uploadXhr = null;
+      if (run.cancelled || kind === 'abort') { resolve({ kind: 'cancelled' }); return; }
+      if (kind === 'load') {
+        const data = xhr.response && typeof xhr.response === 'object' ? xhr.response : null;
+        resolve({ kind: 'load', status: xhr.status, data });
+      } else if (kind === 'timeout') {
+        resolve({ kind: 'error', message: 'The upload timed out. Check your connection and try again.' });
+      } else {
+        resolve({ kind: 'error', message: 'Upload failed. Check your connection and try again.' });
+      }
+    };
+    xhr.onload = () => settle('load');
+    xhr.onerror = () => settle('error');
+    xhr.ontimeout = () => settle('timeout');
+    xhr.onabort = () => settle('abort');
+    xhr.send(form);
+  });
+}
+
+async function runChunkedUpload(files, meta, totalBytes, run) {
+  try {
+    let uploadId = '';
+    let token = '';
+    let first = true;
+    let bytesBeforeFile = 0;
+    for (let fi = 0; fi < files.length; fi++) {
+      const file = files[fi];
+      let chunkIndex = 0;
+      for (let start = 0; start < file.size; start += UPLOAD_CHUNK_BYTES) {
+        if (run.cancelled) return;
+        const end = Math.min(file.size, start + UPLOAD_CHUNK_BYTES);
+        const chunkBytes = end - start;
+        const form = new FormData();
+        form.append('chunk', file.slice(start, end), 'chunk');
+        let url;
+        if (first) {
+          form.append('meta', JSON.stringify(meta));
+          url = apiUrl('uploads');
+        } else {
+          form.append('file_index', String(fi));
+          form.append('chunk_index', String(chunkIndex));
+          url = apiUrl(`uploads/${encodeURIComponent(uploadId)}`);
+        }
+        const baseSent = bytesBeforeFile + start;
+        const res = await sendUploadChunk(url, first ? null : token, form, run, (loaded) => {
+          const sent = baseSent + Math.min(loaded, chunkBytes);
+          state.proc.uploadLoaded = sent;
+          state.proc.uploadTotal = totalBytes;
+          state.proc.uploadPct = Math.min(99, (sent / Math.max(1, totalBytes)) * 100);
+          updateProcessingUI();
+        });
+        if (res.kind === 'cancelled') return;
+        if (res.kind === 'error') {
+          finishUploadFailure(run, 0, null, totalBytes, res.message);
+          return;
+        }
+        const doneJob = res.status === 201 && res.data && res.data.id && res.data.token;
+        if (doneJob) {
+          state.proc.uploadLoaded = totalBytes;
+          state.proc.uploadPct = 100;
+          if (state.uploadRun === run) state.uploadRun = null;
+          beginJob(res.data);
+          return;
+        }
+        if (first) {
+          if (res.status === 201 && res.data && res.data.upload_id && res.data.token) {
+            uploadId = res.data.upload_id;
+            token = res.data.token;
+            run.uploadId = uploadId;
+            run.uploadToken = token;
+            first = false;
+          } else {
+            finishUploadFailure(run, res.status, res.data, totalBytes);
+            return;
+          }
+        } else if (res.status !== 200) {
+          finishUploadFailure(run, res.status, res.data, totalBytes);
+          return;
+        }
+        state.proc.uploadLoaded = baseSent + chunkBytes;
+        state.proc.uploadPct = Math.min(99, (state.proc.uploadLoaded / Math.max(1, totalBytes)) * 100);
+        updateProcessingUI();
+        chunkIndex += 1;
+      }
+      bytesBeforeFile += file.size;
+    }
+    if (!run.cancelled) finishUploadFailure(run, 0, null, totalBytes, 'Upload did not finish. Try again.');
+  } catch (_e) {
+    finishUploadFailure(run, 0, null, totalBytes, 'Upload failed. Check your connection and try again.');
+  }
+}
 
 function startUpload() {
   if (state.view !== 'landing') return;
@@ -1240,63 +1407,25 @@ function startUpload() {
   state.notice = '';
   state.fileError = '';
   state.fileNotice = '';
-  state.proc = { mode: 'upload', snap: null, uploadPct: 0, uploadLoaded: 0, uploadTotal: totalQueueBytes(), errors: 0, cancelling: false };
+  const files = state.files.map((f) => f.file);
+  const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+  state.proc = { mode: 'upload', snap: null, uploadPct: 0, uploadLoaded: 0, uploadTotal: totalBytes, errors: 0, cancelling: false };
   state.busy = null;
   state.terminal = null;
+  const meta = {
+    files: files.map((f) => ({ name: f.name, size: f.size })),
+    options: {
+      merge_pages: !!state.options.merge_pages,
+      keep_text: !!state.options.keep_text,
+      rtl: !!state.options.rtl,
+    },
+    client_id: getClientId(),
+  };
+  const run = { cancelled: false, xhr: null, uploadId: '', uploadToken: '' };
+  state.uploadRun = run;
   renderProcessing();
   updateProcessingUI();
-
-  const form = new FormData();
-  for (const f of state.files) form.append('files', f.file, f.file.name);
-  form.append('merge_pages', state.options.merge_pages ? 'true' : 'false');
-  form.append('keep_text', state.options.keep_text ? 'true' : 'false');
-  form.append('rtl', state.options.rtl ? 'true' : 'false');
-  form.append('client_id', getClientId());
-
-  const xhr = new XMLHttpRequest();
-  state.uploadXhr = xhr;
-  xhr.open('POST', apiUrl('jobs'));
-  xhr.responseType = 'json';
-  xhr.upload.onprogress = (e) => {
-    if (state.uploadXhr !== xhr) return;
-    if (e.lengthComputable) {
-      state.proc.uploadLoaded = e.loaded;
-      state.proc.uploadTotal = e.total;
-      state.proc.uploadPct = Math.min(99, (e.loaded / e.total) * 100);
-      updateProcessingUI();
-    }
-  };
-  xhr.onload = () => {
-    if (state.uploadXhr !== xhr) return;
-    state.uploadXhr = null;
-    const data = xhr.response && typeof xhr.response === 'object' ? xhr.response : null;
-    if (xhr.status === 201 && data && data.id && data.token) {
-      state.proc.uploadPct = 100;
-      beginJob(data);
-      return;
-    }
-    if (xhr.status === 503) {
-      const eta = data && (data.eta_seconds || (data.error && data.error.eta_seconds));
-      state.busy = {
-        eta_seconds: Number(eta) || 0,
-        message: (data && data.error && data.error.message) || 'Server busy. The queue is full right now.',
-      };
-      renderBusy();
-      return;
-    }
-    const msg = (data && data.error && data.error.message)
-      || (xhr.status === 413 ? `That upload is over the ${state.cfg.maxUploadMb || 15} MB limit.` : `Upload failed (HTTP ${xhr.status || 'error'}). Try again.`);
-    returnToLandingWithError(msg);
-  };
-  xhr.onerror = () => {
-    if (state.uploadXhr !== xhr) return;
-    state.uploadXhr = null;
-    returnToLandingWithError('Upload failed. Check your connection and try again.');
-  };
-  xhr.onabort = () => {
-    if (state.uploadXhr === xhr) state.uploadXhr = null;
-  };
-  xhr.send(form);
+  runChunkedUpload(files, meta, totalBytes, run);
 }
 
 function returnToLandingWithError(message) {

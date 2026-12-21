@@ -43,6 +43,7 @@ from .errors import (
     ValidationError,
 )
 from .validation import StagedUpload
+from .uploads import UploadStore
 
 try:  # repo-root import
     from pipeline import ExtractionCancelled, Options, extract_sequence
@@ -224,6 +225,7 @@ class JobManager:
         self.incoming_dir = self.data_dir / "incoming"
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         self.incoming_dir.mkdir(parents=True, exist_ok=True)
+        self.uploads = UploadStore(self.data_dir / "uploads")
         self.queue_capacity = int(queue_capacity)
         self.max_active_per_client = int(max_active_per_client)
         self.job_idle_ttl = float(job_idle_ttl)
@@ -1160,6 +1162,10 @@ class JobManager:
             if job.dir_exists:
                 shutil.rmtree(job.dir, ignore_errors=True)
                 job.dir_exists = False
+        try:
+            self.uploads.cleanup_expired()
+        except Exception:
+            logger.warning("upload session cleanup failed", exc_info=True)
         return len(victims)
 
 

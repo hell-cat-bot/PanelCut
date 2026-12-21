@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import shutil
 from pathlib import Path
 from typing import Any, Callable
 
@@ -16,7 +17,8 @@ from starlette.routing import Route
 
 from . import config, feedback
 from .errors import ApiError, ValidationError
-from .jobs import JobManager, get_manager
+from .jobs import Job, JobManager, get_manager
+from .uploads import UploadSession, parse_meta_json
 from .validation import stage_upload
 
 logger = logging.getLogger("panelcut.routes")
@@ -42,6 +44,47 @@ def _require_token(request: Request) -> str:
 
 def _error_response(exc: ApiError) -> JSONResponse:
     return _json(exc.payload(), status_code=exc.status_code)
+
+
+def _created_snapshot(mgr: JobManager, job: Job) -> dict[str, Any]:
+    """Initial job snapshot returned to the browser with its access token."""
+    snap = mgr.get_snapshot(job.id, job.token, include_panels=False)
+    snap["token"] = job.token
+    return snap
+
+
+def _finalize_upload_session(mgr: JobManager, session: UploadSession) -> dict[str, Any]:
+    """Validate an assembled chunked upload and submit it as a job."""
+    handles: list[Any] = []
+    try:
+        wrappers, handles = session.open_files()
+        staged = stage_upload(wrappers, dict(session.options), mgr.incoming_dir)
+    finally:
+        for handle in handles:
+            try:
+                handle.close()
+            except Exception:
+                pass
+        shutil.rmtree(session.dir, ignore_errors=True)
+    job = mgr.submit_job(staged, session.client_id)
+    return _created_snapshot(mgr, job)
+
+
+def _bad_upload_response(exc: Exception) -> JSONResponse:
+    logger.info("upload rejected a malformed multipart body: %s", exc)
+    return _error_response(ValidationError(
+        "That upload couldn’t be read. Pick your files again and retry.",
+        code="bad_upload",
+    ))
+
+
+def _internal_upload_error(what: str) -> JSONResponse:
+    return _json({"error": {
+        "code": "internal_error",
+        "message": (
+            f"{what} failed unexpectedly. Try again. If it keeps failing, refresh the page."
+        ),
+    }}, 500)
 
 
 def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list[Route]:
@@ -76,25 +119,102 @@ def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list
                 client_id = form.get("client_id") or request.headers.get("x-client-id")
                 staged = await run_in_threadpool(stage_upload, files, form, mgr.incoming_dir)
                 job = await run_in_threadpool(mgr.submit_job, staged, client_id)
-            snap = mgr.get_snapshot(job.id, job.token, include_panels=False)
-            snap["token"] = job.token
-            return _json(snap, status_code=201)
+            return _json(_created_snapshot(mgr, job), status_code=201)
         except (MultiPartException, HTTPException) as exc:
             if isinstance(exc, HTTPException) and exc.status_code not in (400, 413, 422):
                 raise
-            logger.info("create_job rejected a malformed multipart body: %s", exc)
-            return _error_response(ValidationError(
-                "That upload couldn’t be read. Pick your files again and retry.",
-                code="bad_upload",
-            ))
+            return _bad_upload_response(exc)
         except ApiError as exc:
             return _error_response(exc)
         except Exception:
             logger.exception("create_job failed")
-            return _json({"error": {
-                "code": "internal_error",
-                "message": "Upload failed unexpectedly. Try again. If it keeps failing, refresh the page.",
-            }}, 500)
+            return _internal_upload_error("Upload")
+
+    async def _form_chunk(form: Any) -> bytes:
+        item = form.get("chunk")
+        if item is None or not hasattr(item, "read"):
+            raise ValidationError(
+                "Upload chunk is missing. Start the upload again.", code="bad_upload")
+        data = await item.read()
+        if not isinstance(data, (bytes, bytearray)):
+            raise ValidationError(
+                "Upload chunk is invalid. Start the upload again.", code="bad_upload")
+        return bytes(data)
+
+    async def create_upload(request: Request) -> Response:
+        """First chunk of a chunked upload: creates the upload session."""
+        mgr = manager_getter()
+        ctype = (request.headers.get("content-type") or "").lower()
+        if "multipart/form-data" not in ctype:
+            return _error_response(ValidationError(
+                "Upload files as multipart/form-data.", code="bad_content_type"))
+        try:
+            async with request.form(max_files=1, max_fields=4) as form:
+                meta = parse_meta_json(form.get("meta"))
+                data = await _form_chunk(form)
+            result, ready = await run_in_threadpool(mgr.uploads.create, meta, data)
+            if ready is None:
+                return _json(result, status_code=201)
+            # Tiny single-chunk upload: everything already arrived.
+            snap = await run_in_threadpool(_finalize_upload_session, mgr, ready)
+            return _json(snap, status_code=201)
+        except (MultiPartException, HTTPException) as exc:
+            if isinstance(exc, HTTPException) and exc.status_code not in (400, 413, 422):
+                raise
+            return _bad_upload_response(exc)
+        except ApiError as exc:
+            return _error_response(exc)
+        except Exception:
+            logger.exception("create_upload failed")
+            return _internal_upload_error("Upload")
+
+    async def append_upload(request: Request) -> Response:
+        """Next chunk of an upload; finalizes into a job when complete."""
+        mgr = manager_getter()
+        ctype = (request.headers.get("content-type") or "").lower()
+        if "multipart/form-data" not in ctype:
+            return _error_response(ValidationError(
+                "Upload files as multipart/form-data.", code="bad_content_type"))
+        try:
+            token = _require_token(request)
+            async with request.form(max_files=1, max_fields=8) as form:
+                try:
+                    file_index = int(form.get("file_index"))
+                    chunk_index = int(form.get("chunk_index"))
+                except (TypeError, ValueError):
+                    raise ValidationError(
+                        "Upload chunk metadata is invalid. Start the upload again.",
+                        code="bad_upload",
+                    )
+                data = await _form_chunk(form)
+            result, ready = await run_in_threadpool(
+                mgr.uploads.append, request.path_params["upload_id"], token,
+                file_index, chunk_index, data)
+            if ready is None:
+                return _json(result, status_code=200)
+            snap = await run_in_threadpool(_finalize_upload_session, mgr, ready)
+            return _json(snap, status_code=201)
+        except (MultiPartException, HTTPException) as exc:
+            if isinstance(exc, HTTPException) and exc.status_code not in (400, 413, 422):
+                raise
+            return _bad_upload_response(exc)
+        except ApiError as exc:
+            return _error_response(exc)
+        except Exception:
+            logger.exception("append_upload failed")
+            return _internal_upload_error("Upload")
+
+    async def cancel_upload(request: Request) -> Response:
+        mgr = manager_getter()
+        try:
+            await run_in_threadpool(
+                mgr.uploads.discard, request.path_params["upload_id"], _token(request))
+            return _json({"ok": True})
+        except ApiError as exc:
+            return _error_response(exc)
+        except Exception:
+            logger.exception("cancel_upload failed")
+            return _json({"ok": False}, status_code=200)
 
     async def get_job(request: Request) -> Response:
         mgr = manager_getter()
@@ -260,6 +380,9 @@ def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list
     return [
         Route("/api/health", health, methods=["GET"]),
         Route("/api/assets/fonts/{name}", font_asset, methods=["GET"]),
+        Route("/api/uploads", create_upload, methods=["POST"]),
+        Route("/api/uploads/{upload_id}", append_upload, methods=["POST"]),
+        Route("/api/uploads/{upload_id}", cancel_upload, methods=["DELETE"]),
         Route("/api/jobs", create_job, methods=["POST"]),
         Route("/api/jobs/{job_id}/panels/restore-all", restore_all, methods=["POST"]),
         Route("/api/jobs/{job_id}/panels/{panel_id}/preview", panel_preview, methods=["GET"]),
@@ -287,37 +410,42 @@ class ApiGuardMiddleware:
 
         path = str(scope.get("path", ""))
         method = str(scope.get("method", "GET")).upper()
-        if path == "/api/jobs" and method == "POST":
+        is_upload_chunk = path.startswith("/api/uploads")
+        if (path == "/api/jobs" and method == "POST") or (is_upload_chunk and method in ("POST", "DELETE")):
             headers = {k.lower(): v for k, v in (scope.get("headers") or [])}
             raw_len = headers.get(b"content-length")
+            length: int | None
             if raw_len is None:
-                await _send_json(send, 411, {
-                    "error": {
-                        "code": "length_required",
-                        "message": "Upload must include a Content-Length header.",
-                    }
-                })
-                return
-            try:
-                length = int(raw_len)
-            except (TypeError, ValueError):
-                length = -1
-            if length < 0:
-                await _send_json(send, 400, {
-                    "error": {"code": "bad_request", "message": "Invalid Content-Length header."}
-                })
-                return
-            if length > self.max_request_bytes:
-                await _send_json(send, 413, {
-                    "error": {
-                        "code": "too_large",
-                        "message": (
-                            f"That upload is over the {config.MAX_UPLOAD_MB} MB limit. "
-                            "Trim the PDF or remove a few images, then try again."
-                        ),
-                    }
-                })
-                return
+                if not is_upload_chunk:
+                    await _send_json(send, 411, {
+                        "error": {
+                            "code": "length_required",
+                            "message": "Upload must include a Content-Length header.",
+                        }
+                    })
+                    return
+                length = None
+            else:
+                try:
+                    length = int(raw_len)
+                except (TypeError, ValueError):
+                    length = -1
+                if length < 0:
+                    await _send_json(send, 400, {
+                        "error": {"code": "bad_request", "message": "Invalid Content-Length header."}
+                    })
+                    return
+                if length > self.max_request_bytes:
+                    await _send_json(send, 413, {
+                        "error": {
+                            "code": "too_large",
+                            "message": (
+                                f"That upload is over the {config.MAX_UPLOAD_MB} MB limit. "
+                                "Trim the PDF or remove a few images, then try again."
+                            ),
+                        }
+                    })
+                    return
 
         async def send_wrapper(message: dict[str, Any]) -> None:
             if message.get("type") == "http.response.start":

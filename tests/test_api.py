@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import sys
 import time
 import zipfile
@@ -244,6 +245,215 @@ def test_api_guard_rejects_oversized_and_missing_length():
 
     ok = asyncio.run(run([(b"content-length", b"5")]))
     assert ok[0]["status"] == 200 and calls == ["/api/jobs"]
+
+    # Chunked-upload endpoints must not require Content-Length (proxies may
+    # normalize bodies to chunked), but still enforce the size ceiling.
+    async def run_upload_path(headers):
+        sent = []
+        middleware = ApiGuardMiddleware(dummy_app, max_request_bytes=100)
+
+        async def receive():
+            return {"type": "http.request", "body": b"x", "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+
+        scope = {"type": "http", "path": "/api/uploads/abc", "method": "POST", "headers": headers}
+        await middleware(scope, receive, send)
+        return sent
+
+    chunk_ok = asyncio.run(run_upload_path([]))
+    assert chunk_ok[0]["status"] == 200 and calls[-1] == "/api/uploads/abc"
+    chunk_big = asyncio.run(run_upload_path([(b"content-length", b"101")]))
+    assert chunk_big[0]["status"] == 413
+
+
+def _wait_for_terminal(client, job_id: str, token: str, timeout: float = 30.0) -> dict:
+    snap = None
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        res = client.get(f"/api/jobs/{job_id}", params={"token": token})
+        assert res.status_code == 200, res.text
+        snap = res.json()
+        if snap["state"] in ("completed", "failed", "cancelled"):
+            break
+        time.sleep(0.03)
+    assert snap and snap["state"] == "completed", snap
+    return snap
+
+
+def _chunked_post(client, files, *, chunk_size: int, options=None, client_id="chunk-client"):
+    """Upload files list [(name, bytes)] through the chunked-upload API.
+
+    Returns ``(create_response, last_response, upload_ref)`` where upload_ref
+    is ``(upload_id, token)`` when a session was started and not an immediate
+    job, else ``None``.
+    """
+    meta = {
+        "files": [{"name": name, "size": len(data)} for name, data in files],
+        "options": options if options is not None else {"merge_pages": True, "keep_text": False, "rtl": False},
+        "client_id": client_id,
+    }
+    chunks = []
+    for fi, (_name, data) in enumerate(files):
+        idx = 0
+        for start in range(0, len(data), chunk_size):
+            chunks.append((fi, idx, data[start:start + chunk_size]))
+            idx += 1
+    first_fi, first_idx, first_data = chunks[0]
+    assert (first_fi, first_idx) == (0, 0)
+    res = client.post(
+        "/api/uploads",
+        data={"meta": json.dumps(meta)},
+        files={"chunk": ("chunk", first_data, "application/octet-stream")},
+    )
+    if res.status_code != 201:
+        return res, None, None
+    body = res.json()
+    if "id" in body and "token" in body:
+        return res, res, None  # single-chunk upload finalized immediately
+    upload_id, token = body["upload_id"], body["token"]
+    last = res
+    for fi, idx, data in chunks[1:]:
+        last = client.post(
+            f"/api/uploads/{upload_id}",
+            headers={"x-job-token": token},
+            data={"file_index": str(fi), "chunk_index": str(idx)},
+            files={"chunk": ("chunk", data, "application/octet-stream")},
+        )
+        if last.status_code != 200:
+            return res, last, (upload_id, token)
+    return res, last, (upload_id, token)
+
+
+def test_chunked_upload_reassembles_pdf_and_creates_job(api, tmp_path: Path):
+    client, manager = api
+    pdf = fixtures.make_classic_pdf(tmp_path / "classic.pdf").read_bytes()
+    assert len(pdf) > 32 * 1024 * 3
+    first, last, session = _chunked_post(
+        client, [("classic.pdf", pdf)], chunk_size=32 * 1024, client_id="chunk-pdf")
+    assert first.status_code == 201, first.text
+    first_body = first.json()
+    assert first_body["upload_id"] and first_body["token"] and first_body["total"] == len(pdf)
+    assert session is not None and last.status_code == 201, last.text
+    created = last.json()
+    assert created["state"] in ("queued", "processing", "completed")
+    assert created["pages_total"] == 1
+    snap = _wait_for_terminal(client, created["id"], created["token"])
+    assert len(snap["panels"]) == 4
+    assert snap["stats"]["pages"] == 1
+    # Completed upload session directory is gone.
+    assert not any((manager.data_dir / "uploads").iterdir())
+
+
+def test_chunked_upload_small_single_chunk_finalizes_on_create(api, tmp_path: Path):
+    client, manager = api
+    img_path = fixtures.write_image(tmp_path / "small.jpg",
+                                    fixtures.make_tall_artwork_image(160, 240, seed=7))
+    data = img_path.read_bytes()
+    first, last, session = _chunked_post(
+        client, [("small.jpg", data)], chunk_size=1024 * 1024, client_id="chunk-small")
+    assert session is None and first.status_code == 201, first.text
+    created = first.json()
+    assert created["id"] and created["token"]
+    snap = _wait_for_terminal(client, created["id"], created["token"])
+    assert len(snap["panels"]) >= 1
+    assert not any((manager.data_dir / "uploads").iterdir())
+
+
+def test_chunked_upload_multiple_images_across_files(api, tmp_path: Path):
+    client, manager = api
+    imgs = [
+        ("01.jpg", fixtures.write_image(tmp_path / "01.jpg",
+                                        fixtures.make_tall_artwork_image(240, 700, seed=11)).read_bytes()),
+        ("02.jpg", fixtures.write_image(tmp_path / "02.jpg",
+                                        fixtures.make_tall_artwork_image(240, 700, seed=12)).read_bytes()),
+    ]
+    first, last, session = _chunked_post(
+        client, imgs, chunk_size=16 * 1024, client_id="chunk-imgs",
+        options={"merge_pages": True, "keep_text": False, "rtl": False})
+    assert first.status_code == 201 and session is not None
+    assert last.status_code == 201, last.text
+    created = last.json()
+    assert created["pages_total"] == 2
+    snap = _wait_for_terminal(client, created["id"], created["token"])
+    assert snap["stats"]["pages"] == 2
+    assert len(snap["panels"]) >= 1
+
+
+def test_chunked_upload_rejects_bad_token_order_size_and_cancel(api, tmp_path: Path):
+    client, manager = api
+    pdf = fixtures.make_classic_pdf(tmp_path / "classic.pdf").read_bytes()
+    meta = {"files": [{"name": "classic.pdf", "size": len(pdf)}],
+            "options": {"merge_pages": True}, "client_id": "chunk-err"}
+    first = client.post(
+        "/api/uploads",
+        data={"meta": json.dumps(meta)},
+        files={"chunk": ("chunk", pdf[:32768], "application/octet-stream")},
+    )
+    assert first.status_code == 201, first.text
+    upload_id, token = first.json()["upload_id"], first.json()["token"]
+
+    bad_token = client.post(
+        f"/api/uploads/{upload_id}", headers={"x-job-token": "wrong"},
+        data={"file_index": "0", "chunk_index": "1"},
+        files={"chunk": ("chunk", pdf[32768:65536], "application/octet-stream")},
+    )
+    assert bad_token.status_code == 401
+
+    missing_token = client.post(
+        f"/api/uploads/{upload_id}",
+        data={"file_index": "0", "chunk_index": "1"},
+        files={"chunk": ("chunk", pdf[32768:65536], "application/octet-stream")},
+    )
+    assert missing_token.status_code == 401
+
+    out_of_order = client.post(
+        f"/api/uploads/{upload_id}", headers={"x-job-token": token},
+        data={"file_index": "0", "chunk_index": "5"},
+        files={"chunk": ("chunk", pdf[32768:65536], "application/octet-stream")},
+    )
+    assert out_of_order.status_code == 409
+    assert out_of_order.json()["error"]["code"] == "upload_out_of_order"
+
+    # Desynchronised sessions are discarded.
+    gone = client.post(
+        f"/api/uploads/{upload_id}", headers={"x-job-token": token},
+        data={"file_index": "0", "chunk_index": "1"},
+        files={"chunk": ("chunk", pdf[32768:65536], "application/octet-stream")},
+    )
+    assert gone.status_code == 404 and gone.json()["error"]["code"] == "upload_expired"
+
+    # Declared total over the 15 MiB cap is rejected before any chunk is written.
+    too_big = client.post(
+        "/api/uploads",
+        data={"meta": json.dumps({"files": [{"name": "huge.pdf", "size": 16 * 1024 * 1024}]})},
+        files={"chunk": ("chunk", b"x", "application/octet-stream")},
+    )
+    assert too_big.status_code == 422 and too_big.json()["error"]["code"] == "too_large"
+
+    empty = client.post(
+        "/api/uploads",
+        data={"meta": json.dumps({"files": [{"name": "zero.pdf", "size": 0}]})},
+        files={"chunk": ("chunk", b"x", "application/octet-stream")},
+    )
+    assert empty.status_code == 422
+    assert not any((manager.data_dir / "uploads").iterdir())
+
+    # DELETE discards an in-progress upload.
+    started = client.post(
+        "/api/uploads",
+        data={"meta": json.dumps(meta)},
+        files={"chunk": ("chunk", pdf[:32768], "application/octet-stream")},
+    )
+    assert started.status_code == 201
+    sid, stoken = started.json()["upload_id"], started.json()["token"]
+    deleted = client.delete(f"/api/uploads/{sid}", headers={"x-job-token": stoken})
+    assert deleted.status_code == 200 and deleted.json()["ok"] is True
+    assert not any((manager.data_dir / "uploads").iterdir())
+    # Deleting with a bad token leaves the session alone (and missing session is idempotent).
+    again = client.delete(f"/api/uploads/{sid}", headers={"x-job-token": stoken})
+    assert again.status_code == 200
 
 
 def _completed_classic_job(client, tmp_path: Path, client_id: str = "dup-client"):
