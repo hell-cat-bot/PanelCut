@@ -1,4 +1,4 @@
-"""PanelCut E2E browser QA — images flow, crop editor, undo, ZIP, resume, PDF smoke."""
+"""PanelCut E2E browser QA: images flow, crop editor, undo, ZIP, resume, PDF smoke."""
 import io
 import json
 import re
@@ -399,7 +399,7 @@ def main():
         toast_txt = " ".join(page.locator(".cl-toast").inner_text().split())
         print("duplicate toast:", toast_txt)
         assert f"{base}_2.jpg" in toast_txt, toast_txt
-        # edit the copy through the crop modal — the source must stay untouched
+        # edit the copy through the crop modal; the source must stay untouched
         page.locator(f"[data-testid=crop-btn-{new_id}]").click()
         expect(modal).to_be_visible(timeout=4000)
         page.wait_for_selector("#cl-crop-canvas.is-ready", timeout=10000)
@@ -557,6 +557,28 @@ def main():
             page.wait_for_selector("[data-testid=feedback-modal]", timeout=3000)
             page.wait_for_timeout(350)
             page.locator("[data-testid=feedback-cat-feature]").click()
+            # rejected submission: UI shows the friendly message AND the real upstream reason (local dev mode)
+            reject_note = "[reject] Please surface the actual failure reason."
+            page.locator("[data-testid=feedback-text]").fill(reject_note)
+            with page.expect_response(lambda r: r.url.split("?")[0].endswith("/feedback") and r.request.method == "POST", timeout=20000) as rej_resp:
+                page.locator("[data-testid=feedback-submit]").click()
+            print("feedback reject status:", rej_resp.value.status, rej_resp.value.text()[:160])
+            assert rej_resp.value.status == 502
+            rej_json = rej_resp.value.json()
+            assert rej_json["error"]["code"] == "feedback_failed" and "detail" in rej_json["error"], rej_json
+            err_box = page.locator("[data-testid=feedback-error]")
+            expect(err_box).to_be_visible(timeout=4000)
+            expect(page.locator("[data-testid=feedback-error-detail]")).to_be_visible(timeout=2000)
+            err_main = " ".join(err_box.locator("span").first.inner_text().split())
+            err_detail = page.locator("[data-testid=feedback-error-detail]").inner_text()
+            print("feedback error main:", err_main)
+            print("feedback error detail:", err_detail)
+            assert "ayandeep76@gmail.com" in err_box.inner_text()
+            assert "Simulated FormSubmit rejection" in err_detail and "needs activation" in err_detail, err_detail
+            assert any("[PanelCut] feedback submit failed" in line for line in logs), logs[-6:]
+            page.wait_for_timeout(300)
+            shot(page, "feedback_error_1440")
+            # retry with a normal note; the mock accepts it and the success screen appears
             page.locator("[data-testid=feedback-text]").fill(long_note)
             page.wait_for_timeout(120)
             with page.expect_response(lambda r: r.url.split("?")[0].endswith("/feedback") and r.request.method == "POST", timeout=20000) as fresp:
@@ -567,17 +589,22 @@ def main():
             page.wait_for_timeout(250)
             shot(page, "feedback_success_1440")
             print("feedback success:", " ".join(page.locator("[data-testid=feedback-success]").inner_text().split()))
-            found = None
+            hit = None
             for _ in range(40):
                 with fb_store.lock:
-                    hits = [h["payload"] for h in fb_store.received if isinstance(h.get("payload"), dict) and h["payload"].get("message") == long_note]
+                    hits = [h for h in fb_store.received if isinstance(h.get("payload"), dict) and h["payload"].get("message") == long_note]
                 if hits:
-                    found = hits[0]
+                    hit = hits[0]
                     break
                 time.sleep(0.1)
-            assert found, [h["payload"] for h in fb_store.received]
+            assert hit, [h["payload"] for h in fb_store.received]
+            found = hit["payload"]
             print("mock inbox payload:", found)
             assert found["category"] == "Feature idea" and found["app"] == "PanelCut" and found["version"] and found["submitted_at"], found
+            mock_headers = {k.lower(): v for k, v in hit["headers"].items()}
+            print("mock inbox Origin/Referer:", mock_headers.get("origin"), "|", mock_headers.get("referer"))
+            assert mock_headers.get("origin") == "http://localhost:8501", mock_headers.get("origin")
+            assert mock_headers.get("referer") == "http://localhost:8501/", mock_headers.get("referer")
             blob = json.dumps(found).lower()
             for leak in (job_id.lower(), token.lower(), "@gmail.com", "filename", "panel_id"):
                 assert leak not in blob, (leak, found)

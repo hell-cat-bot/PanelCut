@@ -1,4 +1,4 @@
-"""PanelCut E2E states QA — validation errors, real queue, busy 503, cancel, responsive, a11y."""
+"""PanelCut E2E states QA: validation errors, real queue, busy 503, cancel, responsive, a11y."""
 import json
 import sys
 import time

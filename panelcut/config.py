@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import tempfile
 from pathlib import Path
@@ -43,13 +44,26 @@ PNG_COMPRESSION = 2
 # ---- ETA model (seconds per megapixel of planned page pixels) --------------
 # Calibrated on synthetic fixtures and adjusted conservatively for shared
 # Community Cloud CPUs (see handoff.md).  The manager adapts to real timings.
-SPEED_PRIOR_S_PER_MP = float(
+SPEED_MIN_S_PER_MP = 0.03
+SPEED_MAX_S_PER_MP = 6.0
+
+
+def _parse_speed_prior(raw: str | None) -> float:
+    """Parse the ETA prior, falling back to 0.42 on bad operator input."""
+    try:
+        value = float(raw) if raw not in (None, "") else 0.42
+    except (TypeError, ValueError):
+        return 0.42
+    if not math.isfinite(value):
+        return 0.42
+    return min(SPEED_MAX_S_PER_MP, max(SPEED_MIN_S_PER_MP, value))
+
+
+SPEED_PRIOR_S_PER_MP = _parse_speed_prior(
     os.environ.get("PANELCUT_SPEED_PRIOR")
     or os.environ.get("CUTLINE_SPEED_PRIOR")
     or "0.42"
 )
-SPEED_MIN_S_PER_MP = 0.03
-SPEED_MAX_S_PER_MP = 6.0
 FINALIZE_BASE_SECONDS = 0.7
 FINALIZE_PER_PANEL_SECONDS = 0.03
 EXPECTED_PANELS_PER_PAGE = 1.4      # prior for preview-count finalize estimates
@@ -84,6 +98,26 @@ def get_feedback_webhook() -> str:
 
 def feedback_enabled() -> bool:
     return bool(get_feedback_webhook())
+
+
+def dev_mode(hostname: str | None = None) -> bool:
+    """True when developer-facing error details should be shown.
+
+    ``PANELCUT_DEBUG=1`` forces dev mode on (e.g. to debug a deployed copy);
+    ``PANELCUT_DEBUG=0`` forces it off.  When the variable is unset, local
+    hosts (localhost / 127.0.0.1 / ::1 / *.local) count as development.
+    """
+    raw = os.environ.get("PANELCUT_DEBUG")
+    if raw is not None and raw.strip() != "":
+        return raw.strip().lower() in ("1", "true", "yes", "on", "dev")
+    host = (hostname or "").strip().lower()
+    if not host:
+        return False
+    if host.startswith("["):
+        host = host[1:].split("]", 1)[0]
+    elif host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    return host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") or host.endswith(".local")
 
 
 # ---- Filesystem ------------------------------------------------------------
@@ -121,4 +155,5 @@ def public_config() -> dict:
         "ttlMinutes": JOB_IDLE_TTL_SECONDS // 60,
         "feedbackEnabled": feedback_enabled(),
         "feedbackMaxChars": FEEDBACK_MAX_CHARS,
+        "devMode": dev_mode(),
     }

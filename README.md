@@ -1,4 +1,4 @@
-# manhwa_extractor — classical panel / scene extractor
+# manhwa_extractor: classical panel / scene extractor
 
 Replacement for the earlier `pdf_to_image/` + `panel_extractor/` prototypes,
 tuned for recap workflows: **full panels as-is**, tightly trimmed, in
@@ -15,10 +15,10 @@ pip install -r requirements.txt
 Requires Python 3.10+ and `pymupdf`, `opencv-python-headless`, `numpy`, `Pillow`,
 plus `streamlit` and `python-multipart` for the web app.
 
-## PanelCut — web app
+## PanelCut web app
 
 **Upload a manga, manhwa, or webtoon PDF. PanelCut automatically extracts every panel and
-scene into organized, editor-ready image files — ready for recaps, videos, threads, or
+scene into organized, editor-ready image files, ready for recaps, videos, threads, or
 whatever you're making. What used to take an hour of screenshots and manual cropping now
 takes seconds.**
 
@@ -46,7 +46,8 @@ Then open <http://localhost:8501>. Optional environment variables:
 |---|---|---|
 | `PANELCUT_DATA_DIR` (legacy alias `CUTLINE_DATA_DIR`) | OS temp dir + `panelcut_jobs/` | Ephemeral job storage (PNG masters, previews, cached ZIPs). |
 | `PANELCUT_SPEED_PRIOR` (legacy alias `CUTLINE_SPEED_PRIOR`) | `0.42` | Seconds per megapixel prior for ETA; adapts to real jobs automatically. |
-| `PANELCUT_FEEDBACK_WEBHOOK` | `https://formsubmit.co/ajax/ayandeep76@gmail.com` | Where the anonymous feedback popup POSTs its JSON (`category`, `message`, `app`, `version`, `submitted_at`, FormSubmit control fields). Set `off`/`none`/empty to hide the popup, or point it at any JSON webhook (Formspree, Zapier, your own endpoint). **FormSubmit sends a one-time activation email to ayandeep76@gmail.com on the first submission — click it once**, or delivery fails (the popup then shows a friendly error + mailto fallback). Feedback is never stored or logged by the app; only the category is logged if delivery fails. |
+| `PANELCUT_FEEDBACK_WEBHOOK` | `https://formsubmit.co/ajax/ayandeep76@gmail.com` | Where the anonymous feedback popup POSTs its JSON (`category`, `message`, `app`, `version`, `submitted_at`, FormSubmit control fields, plus the request's `Origin`/bare-origin `Referer`; FormSubmit rejects requests without a web-server origin). Set `off`/`none`/empty to hide the popup, or point it at any JSON webhook (Formspree, Zapier, your own endpoint). **The first accepted submission makes FormSubmit email a one-time activation link to ayandeep76@gmail.com. Click it once.** Until activated, FormSubmit replies `{"success":"false","message":"This form needs Activation..."}` and the popup shows a friendly error + mailto fallback. Feedback is never stored or logged by the app; only the category and delivery diagnostics are logged if delivery fails. |
+| `PANELCUT_DEBUG` | auto (on for `localhost`/`127.0.0.1`/`::1`/`*.local`) | `1`/`true` forces development mode, `0`/`false` forces it off. In development mode a failed feedback send returns the actual upstream reason (FormSubmit status/response) and the popup shows it under the friendly message + logs it to the browser console. Production only shows the friendly message + mailto fallback. |
 
 ### Duplicate panels
 
@@ -62,12 +63,12 @@ Deploy on **Streamlit Community Cloud (Free)**:
 1. Push this folder to a GitHub repository (public or private).
 2. In <https://share.streamlit.io>, choose **Create app → Deploy from GitHub** and pick the repo.
 3. Set **Main file path** to `streamlit_app.py`; pick Python 3.11+ (3.12/3.13 recommended).
-4. No secrets or extra packages are required — `requirements.txt` pins everything
+4. No secrets or extra packages are required. `requirements.txt` pins everything
    (`.streamlit/config.toml` is committed and sets `maxUploadSize=20`, headless mode,
    no usage stats, and the paper/vermilion theme). `packages.txt` is not needed.
 5. Deploy. Like any free app, it sleeps after 12 h without traffic and wakes on the next visit
    (cold start takes a few seconds). Jobs live in temp storage and auto-expire (45 min idle,
-   3 h max), so after a restart visitors just see “session expired — upload again”.
+   3 h max), so after a restart visitors just see the session-expired notice and upload again.
 
 Notes for operators:
 
@@ -87,7 +88,18 @@ Tests (unit + API, no browser needed):
 python -m pytest tests/ -q
 ```
 
-Browser QA scripts (Playwright, dev-only) live in `tests/e2e/` — see `tests/e2e/README.md`.
+Browser QA scripts (Playwright, dev-only) live in `tests/e2e/`. See `tests/e2e/README.md`.
+
+## Detailed documentation
+
+Full guides for maintaining and deploying the app live in [`docs/`](docs/README.md):
+
+- [Architecture and system design](docs/ARCHITECTURE.md)
+- [API reference](docs/API.md)
+- [Extraction pipeline](docs/EXTRACTOR.md)
+- [Frontend guide](docs/FRONTEND.md)
+- [Deployment on Streamlit](docs/DEPLOYMENT.md)
+- [Maintenance guide](docs/MAINTENANCE.md)
 
 ## CLI Usage
 
@@ -169,7 +181,7 @@ stale `page_*_panel_*.jpg` files from the previous run first.
   with PyMuPDF at `--width`.
 * Pages are processed one at a time (only one page bitmap in memory).
 
-### 2. Strip mode (`segment.py`) — webtoons
+### 2. Strip mode (`segment.py`) for webtoons
 
 1. Content mask = dark ink (`gray < 200`) or saturated colour (`chroma > 45`).
 2. Cut at blank bands: rows with almost no content or almost all white
@@ -190,21 +202,21 @@ stale `page_*_panel_*.jpg` files from the previous run first.
    are often arbitrary slices of one long strip, so a head can straddle a page
    break.  When the bottom panel of page *N* reaches the bottom edge of the
    page (actual ink on the last row) and the first panel of page *N+1* reaches
-   the top edge (ink on row 0), their x-ranges overlap (IoU ≥ 0.5) and the
-   colour step across the boundary is no larger than the normal row-to-row
-   variation of the artwork, the two parts are stitched vertically into one
-   panel.  A panel border, hard scene cut, blank margin, unrelated panel or
-   page-mode page fails one of these checks, so unrelated pages are never
-   merged.  Disable with `--no-merge-pages`.
+   the top edge (ink on row 0), both pages have the same width, and the colour
+   step across the boundary is no larger than the normal row-to-row variation
+   of the artwork over their combined x-range, the two parts are stitched
+   vertically into one panel.  A panel border, hard scene cut, blank margin,
+   unrelated panel or page-mode page fails one of these checks, so unrelated
+   pages are never merged.  Disable with `--no-merge-pages`.
 
-### 3. Page mode (`segment.py`) — classic manga/comic pages
+### 3. Page mode (`segment.py`) for classic manga/comic pages
 
 Recursive XY-cut along white gutters (classic whitespace layout analysis),
 alternating horizontal and vertical splits; full-bleed splash pages stay as
 one piece. Reading order top-to-bottom, left-to-right (or right-to-left with
 `--rtl`).
 
-### 4. Classification (`classify.py`) — keep / drop
+### 4. Classification (`classify.py`): keep or drop
 
 Each candidate crop gets purely statistical features (content ink, saturated
 colour fraction, local edge/detail density and spread, connected-component
@@ -212,12 +224,12 @@ breakdown into glyph-like / outline-like / artwork ink, speech-bubble detection
 from white blobs whose holes contain only glyph/outline ink, bright-glyph
 detection inside dark regions).  A candidate is dropped when it is confidently:
 
-* **text-only** — text/bubble ink dominates, or a white speech bubble /
+* **text-only**: text/bubble ink dominates, or a white speech bubble /
   text box / starburst bubble forms most of the crop, or white-on-dark text
   bubbles on a solid dark background, or an outline-only bubble fragment;
-* **filler** — near-featureless solid/gradient band (black bars, blank fades,
+* **filler**: near-featureless solid/gradient band (black bars, blank fades,
   transition strips);
-* **sliver** — smaller than the minimum size fractions.
+* **sliver**: smaller than the minimum size fractions.
 
 Rules are deliberately conservative: an occasional SFX-only or gradient block
 may be kept, but real artwork panels are not dropped.
@@ -268,7 +280,7 @@ Comparison with the old tools:
   interiors could in principle still be soft-split there.
 * **SFX-only / stylised large Korean sound effects** on white or gradients may
   be kept (they look like artwork to a geometry classifier), and credit /
-  title / "to be continued" graphic banners are kept as artwork — delete
+  title / "to be continued" graphic banners are kept as artwork, so delete
   them per chapter if unwanted.
 * **Gradient-background bubble blocks** can occasionally stay attached to a
   panel or be kept as a separate crop (conservative choice).

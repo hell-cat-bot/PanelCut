@@ -1,4 +1,4 @@
-/* PanelCut — Streamlit Custom Component v2 frontend (vanilla ES module, no dependencies). */
+/* PanelCut: Streamlit Custom Component v2 frontend (vanilla ES module, no dependencies). */
 
 const CONTACT_EMAIL = 'ayandeep76@gmail.com';
 const MAILTO_BULK = `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent('PanelCut bulk processing')}&body=${encodeURIComponent("Hi,\n\nI'd like to talk about processing more than one chapter with PanelCut.\n\nHow many chapters:\nWhat I'm making:\n\nThanks!")}`;
@@ -123,7 +123,7 @@ function fmtBytes(bytes) {
 }
 
 function fmtDuration(sec) {
-  if (!Number.isFinite(sec) || sec < 0) return '—';
+  if (!Number.isFinite(sec) || sec < 0) return '0s';
   const s = Math.ceil(sec);
   if (s < 1) return 'under 1s';
   if (s < 60) return `${s}s`;
@@ -259,6 +259,11 @@ function activeEl() {
 function reducedMotion() {
   try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch (_e) { return false; }
 }
+function isDevMode() {
+  if (state.cfg && state.cfg.devMode) return true;
+  const h = String(window.location.hostname || '').toLowerCase();
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]' || h === '0.0.0.0' || h.endsWith('.local');
+}
 function announce(msg) {
   if (!liveEl) return;
   liveEl.textContent = '';
@@ -387,7 +392,7 @@ function loadImageDims(entry) {
     entry.height = img.naturalHeight;
     if (entry.width * entry.height > maxImagePixels()) {
       removeFile(entry.id);
-      setFileError(`“${entry.file.name}” is ${(entry.width * entry.height / 1e6).toFixed(1)} megapixels — the limit is ${(maxImagePixels() / 1e6).toFixed(0)} MP per image.`);
+      setFileError(`“${entry.file.name}” is ${(entry.width * entry.height / 1e6).toFixed(1)} megapixels. The limit is ${(maxImagePixels() / 1e6).toFixed(0)} MP per image.`);
       return;
     }
     const row = root.querySelector(`.cl-file-row[data-file-id="${entry.id}"] .cl-file-meta`);
@@ -410,12 +415,12 @@ function addFiles(fileList) {
     else badNames.push(file.name);
   }
   if (badNames.length) {
-    error = `Skipped ${badNames.length === 1 ? `“${badNames[0]}”` : `${badNames.length} unsupported files`} — upload one PDF or JPG, PNG, WebP images.`;
+    error = `Skipped ${badNames.length === 1 ? `“${badNames[0]}”` : `${badNames.length} unsupported files`}. Upload one PDF or JPG, PNG, or WebP images.`;
   }
   const pdfs = valid.filter(isPdf);
   const images = valid.filter((f) => isImageExt(f.name));
   if (pdfs.length && images.length) {
-    setFileError('One PDF or up to 10 images — not both. Nothing was added.');
+    setFileError('One PDF or up to 10 images, not both. Nothing was added.');
     return;
   }
   if (pdfs.length > 1) {
@@ -429,7 +434,7 @@ function addFiles(fileList) {
     }
     const file = pdfs[0];
     if (file.size > maxBytes()) {
-      setFileError(`“${file.name}” is ${fmtBytes(file.size)} — the limit is ${state.cfg.maxUploadMb || 15} MB per job.`);
+      setFileError(`“${file.name}” is ${fmtBytes(file.size)}. The limit is ${state.cfg.maxUploadMb || 15} MB per job.`);
       return;
     }
     if (file.size === 0) {
@@ -466,9 +471,9 @@ function addFiles(fileList) {
     added.push(entry);
     count++; bytes += file.size;
   }
-  if (skippedCount) notice = `Only ${maxImages()} images fit in one job — ${skippedCount} extra ${skippedCount === 1 ? 'file was' : 'files were'} skipped.`;
+  if (skippedCount) notice = `Only ${maxImages()} images fit in one job. ${skippedCount} extra ${skippedCount === 1 ? 'file was' : 'files were'} skipped.`;
   if (skippedSize) {
-    const b = `The ${state.cfg.maxUploadMb || 15} MB limit was reached — ${skippedSize} ${skippedSize === 1 ? 'file was' : 'files were'} skipped.`;
+    const b = `The ${state.cfg.maxUploadMb || 15} MB limit was reached. ${skippedSize} ${skippedSize === 1 ? 'file was' : 'files were'} skipped.`;
     error = error ? `${error} ${b}` : b;
   }
   state.fileError = error;
@@ -522,7 +527,7 @@ function setFileError(message) {
 function validateQueue() {
   if (!state.files.length) return 'Choose a PDF or at least one image first.';
   const bytes = totalQueueBytes();
-  if (bytes > maxBytes()) return `That upload is ${fmtBytes(bytes)} — the limit is ${state.cfg.maxUploadMb || 15} MB per job.`;
+  if (bytes > maxBytes()) return `That upload is ${fmtBytes(bytes)}. The limit is ${state.cfg.maxUploadMb || 15} MB per job.`;
   if (state.files.some((f) => f.kind === 'pdf')) {
     if (state.files.length !== 1) return 'Upload one PDF per job.';
   } else {
@@ -589,7 +594,7 @@ function queueCardHTML() {
     body = `<div class="cl-queue-empty">
       <span class="cl-queue-empty-icon">${icon('layers', 24)}</span>
       <p><strong>No files yet.</strong></p>
-      <p>Add a chapter PDF or up to ${maxImages()} images. Images appear here in reading order — drag rows or use the arrows to reorder.</p>
+      <p>Add a chapter PDF or up to ${maxImages()} images. Images appear here in reading order. Drag rows or use the arrows to reorder.</p>
     </div>`;
   } else if (pdf) {
     body = `<div class="cl-file-row cl-file-row-pdf" data-file-id="${pdf.id}">
@@ -659,7 +664,7 @@ function queueCardHTML() {
       <button type="button" class="cl-btn cl-btn-primary cl-btn-xl cl-start" id="cl-start-btn" data-action="start" data-testid="start-btn" ${state.files.length ? '' : 'disabled'}>
         <span>Extract panels</span>${icon('arrowRight', 20)}
       </button>
-      <p class="cl-privacy">${icon('shield', 14)} <span>Private to your session — files auto-delete after ${state.cfg.ttlMinutes || 45} min idle.</span></p>
+      <p class="cl-privacy">${icon('shield', 14)} <span>Private to your session. Files auto-delete after ${state.cfg.ttlMinutes || 45} min idle.</span></p>
     </div>`;
 }
 
@@ -723,7 +728,7 @@ function bulkHTML() {
             <a class="cl-btn cl-btn-primary" href="${MAILTO_BULK}">${icon('mail', 17)} <span>Send an email</span></a>
             <button type="button" class="cl-btn cl-btn-outline-light" data-action="copy-email" data-testid="copy-email">${icon('copy', 16)} <span>Copy address</span></button>
           </div>
-          <p class="cl-bulk-note">Tell me roughly how many chapters you’re working with and what you’re making — I’ll get back to you.</p>
+          <p class="cl-bulk-note">Tell me roughly how many chapters you’re working with and what you’re making. I’ll get back to you.</p>
         </div>
       </div>
     </div>
@@ -743,7 +748,7 @@ function landingHTML() {
         <div class="cl-hero-copy">
           <p class="cl-kicker cl-reveal"><span class="cl-kicker-bar"></span> Manhwa · Manga · Webtoon panel extractor</p>
           <h1 class="cl-hero-title cl-reveal">One chapter in.<br><span class="cl-hero-em">Every <em>panel out.</em></span></h1>
-          <p class="cl-hero-sub cl-reveal">PanelCut turns a manga, manhwa, or webtoon PDF into clean, individual panels and scenes — ready for recaps, videos, threads, or whatever you’re making. What used to take an hour of screenshots and manual cropping now takes seconds.</p>
+          <p class="cl-hero-sub cl-reveal">PanelCut turns a manga, manhwa, or webtoon PDF into clean, individual panels and scenes, ready for recaps, videos, threads, or whatever you’re making. What used to take an hour of screenshots and manual cropping now takes seconds.</p>
           <ul class="cl-points cl-reveal">
             <li>${icon('check', 16)} <span>Every panel trimmed and cleaned up</span></li>
             <li>${icon('check', 16)} <span>Bubbles, filler and blank gutters removed</span></li>
@@ -778,7 +783,7 @@ function landingHTML() {
           <p class="cl-kicker"><span class="cl-kicker-bar"></span> Why PanelCut</p>
           <h2 class="cl-sec-title">Less time cropping.<br><em>More time creating.</em></h2>
         </div>
-        <p class="cl-sec-note">Built for recaps, Shorts, threads, carousels and reviews — for anyone who needs the panels without the busywork.</p>
+        <p class="cl-sec-note">Built for recaps, Shorts, threads, carousels and reviews. For anyone who needs the panels without the busywork.</p>
       </div>
       <ol class="cl-step-grid">
         <li class="cl-step-card">
@@ -928,16 +933,16 @@ function procArtHTML() {
 
 function procMetaHTML() {
   return `<div class="cl-proc-meta">
-    <div class="cl-meta-tile"><span class="cl-meta-label">Pages cut</span><span class="cl-meta-value" id="cl-proc-pages">—</span></div>
+    <div class="cl-meta-tile"><span class="cl-meta-label">Pages cut</span><span class="cl-meta-value" id="cl-proc-pages">…</span></div>
     <div class="cl-meta-tile"><span class="cl-meta-label">Elapsed</span><span class="cl-meta-value" id="cl-proc-elapsed">0s</span></div>
-    <div class="cl-meta-tile"><span class="cl-meta-label">Queue</span><span class="cl-meta-value" id="cl-proc-queue">—</span></div>
+    <div class="cl-meta-tile"><span class="cl-meta-label">Queue</span><span class="cl-meta-value" id="cl-proc-queue">…</span></div>
   </div>`;
 }
 
 function processingNavHTML() {
   return `<header class="cl-nav cl-nav-dark">
     <div class="cl-nav-in">
-      <button type="button" class="cl-brand cl-brand-btn" data-action="go-home" aria-label="PanelCut — back to home">${brandMark(34)}<span class="cl-brand-text"><span class="cl-brand-name">PANELCUT</span><span class="cl-brand-sub">STUDIO</span></span></button>
+      <button type="button" class="cl-brand cl-brand-btn" data-action="go-home" aria-label="PanelCut, back to home">${brandMark(34)}<span class="cl-brand-text"><span class="cl-brand-name">PANELCUT</span><span class="cl-brand-sub">STUDIO</span></span></button>
       <div class="cl-nav-actions">
         <button type="button" class="cl-btn cl-btn-small cl-btn-outline-light" data-action="go-home" data-testid="home-btn">${icon('home', 15)} <span>Home</span></button>
         <button type="button" class="cl-btn cl-btn-small cl-btn-outline-light" data-action="cancel-current" id="cl-nav-cancel">${icon('x', 15)} <span id="cl-nav-cancel-label">Cancel</span></button>
@@ -953,7 +958,7 @@ function processingHTML() {
       <div class="cl-proc-head">
         <p class="cl-kicker cl-kicker-light"><span class="cl-kicker-bar"></span> Cutting table</p>
         <h1 class="cl-proc-title" id="cl-proc-title">Cutting your panels.</h1>
-        <p class="cl-proc-sub" id="cl-proc-sub">Keep this tab open — PanelCut updates live as each page is processed.</p>
+        <p class="cl-proc-sub" id="cl-proc-sub">Keep this tab open. PanelCut updates live as each page is processed.</p>
       </div>
       <div class="cl-proc-grid">
         <section class="cl-proc-panel" aria-label="Extraction progress">
@@ -987,7 +992,7 @@ function processingHTML() {
 function currentFileLabel() {
   if (!state.files.length && state.snapshot) return state.snapshot.name || 'chapter';
   if (state.files.length === 1) return state.files[0].file.name;
-  if (state.files.length > 1) return `${state.files.length} images — ${state.files[0].file.name} → ${state.files[state.files.length - 1].file.name}`;
+  if (state.files.length > 1) return `${state.files.length} images: ${state.files[0].file.name} → ${state.files[state.files.length - 1].file.name}`;
   return state.snapshot && state.snapshot.name || 'chapter';
 }
 
@@ -1020,7 +1025,7 @@ function updateStepsForMode(procSnap) {
   if (snap.state === 'queued') {
     updateSteps([
       { state: 'done', label: 'Uploaded' },
-      { state: 'active', label: `#${snap.queue_position || '—'} in line` },
+      { state: 'active', label: `#${snap.queue_position || '?'} in line` },
       { state: 'waiting', label: 'Waiting' },
       { state: 'waiting', label: 'Waiting' },
     ]);
@@ -1059,7 +1064,7 @@ function updateProcessingUI() {
     setText('cl-eta-main', up);
     setText('cl-eta-sub', `Max ${state.cfg.maxUploadMb || 15} MB per job · ETA and queue position appear next.`);
     setText('cl-proc-pages', `${state.files.length || 1} ${state.files.length === 1 ? 'file' : 'files'}`);
-    setText('cl-proc-elapsed', '—');
+    setText('cl-proc-elapsed', '0s');
     setText('cl-proc-queue', 'Sending');
     setText('cl-proc-title', 'Sending your files.');
     setText('cl-proc-sub', currentFileLabel());
@@ -1105,18 +1110,18 @@ function updateProcessingUI() {
     : `${totalPages} ordered ${pageWord}${totalPages === 1 ? '' : 's'} · q95 export`);
 
   const elapsed = snap.started_at ? Math.max(0, Date.now() / 1000 - snap.started_at) : 0;
-  setText('cl-proc-elapsed', snap.started_at ? fmtDuration(elapsed) : '—');
+  setText('cl-proc-elapsed', snap.started_at ? fmtDuration(elapsed) : '0s');
   setText('cl-proc-pages', `${snap.pages_done || 0} / ${snap.pages_total}`);
 
   const alertEl = root.querySelector('#cl-proc-alert');
   if (p.errors > 0) {
-    if (alertEl) { alertEl.hidden = false; alertEl.innerHTML = `${icon('alert', 16)} <span>Connection interrupted — retrying… (${p.errors})</span>`; }
+    if (alertEl) { alertEl.hidden = false; alertEl.innerHTML = `${icon('alert', 16)} <span>Connection interrupted. Retrying… (${p.errors})</span>`; }
   } else if (alertEl) { alertEl.hidden = true; alertEl.innerHTML = ''; }
 
   if (snap.state === 'queued') {
     const pos = snap.queue_position || 1;
     const wait = Math.max(0, d.wait);
-    setText('cl-phase-label', p.cancelling || snap.cancel_requested ? 'Leaving the queue…' : `In queue — position ${pos} of ${snap.queue_length || pos}`);
+    setText('cl-phase-label', p.cancelling || snap.cancel_requested ? 'Leaving the queue…' : `In queue: position ${pos} of ${snap.queue_length || pos}`);
     setText('cl-eta-main', `Starts in ~${fmtDuration(wait)}`);
     setText('cl-eta-sub', `Finishes in ~${fmtDuration(Math.max(0, d.eta))} · ${snap.queue_length || 1} waiting · 1 at the cutter`);
     setText('cl-proc-queue', `#${pos} in line`);
@@ -1274,7 +1279,7 @@ function startUpload() {
       const eta = data && (data.eta_seconds || (data.error && data.error.eta_seconds));
       state.busy = {
         eta_seconds: Number(eta) || 0,
-        message: (data && data.error && data.error.message) || 'Server busy — the queue is full right now.',
+        message: (data && data.error && data.error.message) || 'Server busy. The queue is full right now.',
       };
       renderBusy();
       return;
@@ -1286,7 +1291,7 @@ function startUpload() {
   xhr.onerror = () => {
     if (state.uploadXhr !== xhr) return;
     state.uploadXhr = null;
-    returnToLandingWithError('Upload failed — check your connection and try again.');
+    returnToLandingWithError('Upload failed. Check your connection and try again.');
   };
   xhr.onabort = () => {
     if (state.uploadXhr === xhr) state.uploadXhr = null;
@@ -1368,7 +1373,7 @@ function onPollFailure() {
     stopPolling();
     state.terminal = {
       kind: 'network',
-      message: 'We lost connection to the server. Your files are still queued if the job was accepted — reopen this page to resume, or start a new upload.',
+      message: 'We lost connection to the server. Your files are still queued if the job was accepted. Reopen this page to resume, or start a new upload.',
       canRetry: !!state.files.length,
     };
     renderTerminal();
@@ -1474,7 +1479,7 @@ function handleExpired(message) {
 function simpleNavHTML(dark = false) {
   return `<header class="cl-nav ${dark ? 'cl-nav-dark' : ''}">
     <div class="cl-nav-in">
-      <button type="button" class="cl-brand cl-brand-btn" data-action="go-home" aria-label="PanelCut — back to home">${brandMark(34)}<span class="cl-brand-text"><span class="cl-brand-name">PANELCUT</span><span class="cl-brand-sub">STUDIO</span></span></button>
+      <button type="button" class="cl-brand cl-brand-btn" data-action="go-home" aria-label="PanelCut, back to home">${brandMark(34)}<span class="cl-brand-text"><span class="cl-brand-name">PANELCUT</span><span class="cl-brand-sub">STUDIO</span></span></button>
       <button type="button" class="cl-btn cl-btn-small cl-nav-home ${dark ? 'cl-btn-outline-light' : 'cl-btn-ink'}" data-action="go-home" data-testid="home-btn">${icon('home', 15)} <span>Home</span></button>
     </div>
   </header>`;
@@ -1499,7 +1504,7 @@ function renderBusy() {
       <section class="cl-plain-card cl-busy-card" data-testid="busy-view">
         <p class="cl-kicker"><span class="cl-kicker-bar"></span> Queue at capacity</p>
         <h1 class="cl-plain-title">Server busy.<br>Your files are <em>safe here.</em></h1>
-        <p class="cl-plain-copy">All ${cap} waiting spots at the cutting table are taken right now. The queue should clear in about <strong>${fmtDuration(eta)}</strong> — about ${fmtClock(Date.now() + eta * 1000)}.</p>
+        <p class="cl-plain-copy">All ${cap} waiting spots at the cutting table are taken right now. The queue should clear in about <strong>${fmtDuration(eta)}</strong>, around ${fmtClock(Date.now() + eta * 1000)}.</p>
         <p class="cl-plain-copy cl-plain-copy-small">Nothing was lost: your files are still held in this tab, so pressing <strong>Try again</strong> resends them as soon as there’s room.</p>
         <div class="cl-plain-actions">
           <button type="button" class="cl-btn cl-btn-primary cl-btn-xl" data-action="retry-upload">${icon('refresh', 18)} <span>Try again</span></button>
@@ -1626,7 +1631,7 @@ async function copyEmail() {
       ta.remove();
     } catch (_e) { ok = false; }
   }
-  if (ok) showToast(`Email address copied — ${CONTACT_EMAIL}`, { type: 'success' });
+  if (ok) showToast(`Email address copied: ${CONTACT_EMAIL}`, { type: 'success' });
   else showToast(`Couldn’t copy automatically. The address is ${CONTACT_EMAIL}`, { type: 'error', duration: 7000 });
 }
 
@@ -1685,7 +1690,7 @@ async function resumeJob(jobId, token) {
       schedulePoll(250);
     }
   } catch (_e) {
-    handleExpired('Could not restore that session — it may have expired. Upload your files again.');
+    handleExpired('Could not restore that session. It may have expired. Upload your files again.');
   }
 }
 
@@ -1711,7 +1716,7 @@ function reviewHeaderHTML() {
   const unit = isImages ? 'image' : 'page';
   return `<header class="cl-review-bar">
     <div class="cl-review-bar-in">
-      <button type="button" class="cl-brand cl-brand-btn" data-action="go-home" aria-label="PanelCut — back to home">${brandMark(32)}<span class="cl-brand-text cl-brand-text-compact"><span class="cl-brand-name">PANELCUT</span><span class="cl-brand-sub">STUDIO</span></span></button>
+      <button type="button" class="cl-brand cl-brand-btn" data-action="go-home" aria-label="PanelCut, back to home">${brandMark(32)}<span class="cl-brand-text cl-brand-text-compact"><span class="cl-brand-name">PANELCUT</span><span class="cl-brand-sub">STUDIO</span></span></button>
       <span class="cl-review-divider" aria-hidden="true"></span>
       <div class="cl-review-file">
         <span class="cl-review-name" title="${esc(snap.name || 'chapter')}">${esc(snap.name || 'chapter')}</span>
@@ -1719,7 +1724,7 @@ function reviewHeaderHTML() {
       </div>
       <div class="cl-review-actions">
         <span class="cl-saved-chip" id="cl-saved-chip" aria-live="polite">${icon('check', 13)} <span>All changes saved</span></span>
-        <button type="button" class="cl-btn cl-btn-small cl-btn-ghost cl-home-btn" data-action="go-home" data-testid="home-btn" aria-label="Home — back to the upload page" title="Back to home">${icon('home', 15)} <span class="cl-btn-label">Home</span></button>
+        <button type="button" class="cl-btn cl-btn-small cl-btn-ghost cl-home-btn" data-action="go-home" data-testid="home-btn" aria-label="Home, back to the upload page" title="Back to home">${icon('home', 15)} <span class="cl-btn-label">Home</span></button>
         <button type="button" class="cl-btn cl-btn-small cl-btn-primary cl-zip-btn" data-action="download-zip" id="cl-download-btn" data-testid="download-btn">${icon('download', 16)} <span id="cl-download-label">Download ZIP</span></button>
       </div>
     </div>
@@ -1755,7 +1760,7 @@ function railHTML() {
       <p class="cl-kicker">Quick tools</p>
       <ul>
         <li>${icon('crop', 15)} <span>Click any panel to crop, rotate, or reset it.</span></li>
-        <li>${icon('trash', 15)} <span>Trash removes instantly — Undo stays for 7 seconds.</span></li>
+        <li>${icon('trash', 15)} <span>Trash removes instantly. Undo stays for 7 seconds.</span></li>
         <li>${icon('download', 15)} <span>ZIP holds full-quality JPEGs (q95) plus manifest.json.</span></li>
       </ul>
       <p class="cl-rail-expiry">${icon('clock', 14)} <span>Files auto-delete after ${ttl} min idle</span></p>
@@ -2073,7 +2078,7 @@ async function duplicatePanel(id) {
     }
     const newP = getPanel(newId);
     const newName = newP && newP.file ? String(newP.file).replace(/\.jpg$/i, '') : '';
-    showToast(`Panel ${pad2(id)} duplicated${newName ? ` as ${newName}.jpg` : ''} — placed right after it.`, { type: 'success', duration: 3800 });
+    showToast(`Panel ${pad2(id)} duplicated${newName ? ` as ${newName}.jpg` : ''}. The copy sits right after it.`, { type: 'success', duration: 3800 });
     announce(`Panel ${pad2(id)} duplicated. The copy sits right after it.`);
   } catch (err) {
     if (btn) btn.disabled = false;
@@ -2203,7 +2208,7 @@ async function downloadZip() {
     a.click();
     a.remove();
     window.setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_e) { /* ignore */ } }, 15000);
-    showToast(`ZIP ready — ${kept} panel${kept === 1 ? '' : 's'} exported as q95 JPEGs.`, { type: 'success' });
+    showToast(`ZIP ready. ${kept} panel${kept === 1 ? '' : 's'} exported as q95 JPEGs.`, { type: 'success' });
     scheduleFeedbackPrompt();
   } catch (err) {
     showToast(err.message || 'Download failed. Check your connection and try again.', { type: 'error' });
@@ -2238,7 +2243,7 @@ function scheduleFeedbackPrompt() {
 function feedbackMailto(message, category) {
   const cat = FEEDBACK_CATS.find((c) => c.key === category) || FEEDBACK_CATS[FEEDBACK_CATS.length - 1];
   const body = (message || '').trim() || `What I'd like to see next:\n\nWhat felt clunky:\n\n`;
-  return `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent(`PanelCut feedback — ${cat.label}`)}&body=${encodeURIComponent(body)}`;
+  return `mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent(`PanelCut feedback: ${cat.label}`)}&body=${encodeURIComponent(body)}`;
 }
 
 function feedbackHTML() {
@@ -2258,8 +2263,8 @@ function feedbackHTML() {
         <div class="cl-feedback-body">
           <div class="cl-feedback-done" data-testid="feedback-success">
             <span class="cl-feedback-done-icon">${icon('check', 27)}</span>
-            <h3>Got it — thank you.</h3>
-            <p>Your note is on its way to the maker’s inbox. If you’d like a reply, email <a href="${feedbackMailto('', 'other')}">${CONTACT_EMAIL}</a> — otherwise it’s read anonymously.</p>
+            <h3>Got it. Thank you.</h3>
+            <p>Your note is on its way to the maker’s inbox. If you’d like a reply, email <a href="${feedbackMailto('', 'other')}">${CONTACT_EMAIL}</a>. Otherwise it’s read anonymously.</p>
           </div>
           <div class="cl-feedback-actions">
             <button type="button" class="cl-btn cl-btn-primary" data-action="feedback-close" data-testid="feedback-done">Back to my panels</button>
@@ -2269,7 +2274,7 @@ function feedbackHTML() {
     </div>`;
   }
   const cats = FEEDBACK_CATS.map((c) => `<button type="button" class="cl-feedback-cat" data-action="feedback-category" data-cat="${c.key}" aria-pressed="${fb.category === c.key}" data-testid="feedback-cat-${c.key}">${esc(c.label)}</button>`).join('');
-  const err = fb.error ? `<div class="cl-feedback-error" role="alert" data-testid="feedback-error"><span>${esc(fb.error)}</span>${fb.message.trim() ? `<a href="${esc(feedbackMailto(fb.message, fb.category))}">Email it instead — ${CONTACT_EMAIL}</a>` : ''}</div>` : '';
+  const err = fb.error ? `<div class="cl-feedback-error" role="alert" data-testid="feedback-error"><span>${esc(fb.error)}</span>${fb.errorDetail ? `<code class="cl-feedback-error-detail" data-testid="feedback-error-detail">${esc(fb.errorDetail)}</code>` : ''}${fb.message.trim() ? `<a href="${esc(feedbackMailto(fb.message, fb.category))}">Email it instead: ${CONTACT_EMAIL}</a>` : ''}</div>` : '';
   const count = `${fb.message.length} / ${max}`;
   return `<div class="cl-modal-backdrop" id="cl-feedback-backdrop">
     <div class="cl-modal cl-feedback-modal" role="dialog" aria-modal="true" aria-labelledby="cl-feedback-title" data-testid="feedback-modal">
@@ -2290,9 +2295,9 @@ function feedbackHTML() {
         <div>
           <label class="cl-feedback-label" for="cl-feedback-text">Your note</label>
           <textarea class="cl-feedback-text" id="cl-feedback-text" data-testid="feedback-text" maxlength="${max}" rows="5" placeholder="What would make PanelCut better for you?" aria-describedby="cl-feedback-count" ${fb.sending ? 'disabled' : ''}>${esc(fb.message)}</textarea>
-          <div class="cl-feedback-text-foot"><span>Feature requests, workflow gripes, bugs — all welcome.</span><span id="cl-feedback-count" data-testid="feedback-count" aria-live="polite">${count}</span></div>
+          <div class="cl-feedback-text-foot"><span>Feature requests, workflow gripes, bugs: all welcome.</span><span id="cl-feedback-count" data-testid="feedback-count" aria-live="polite">${count}</span></div>
         </div>
-        <p class="cl-feedback-privacy">${icon('shield', 15)} <span>Anonymous — no name, email, or files are attached. Only your category, note and app version are sent to the maker’s inbox via FormSubmit.</span></p>
+        <p class="cl-feedback-privacy">${icon('shield', 15)} <span>Anonymous. No name, email, or files are attached. Only your category, note and app version are sent to the maker’s inbox via FormSubmit.</span></p>
         <div class="cl-feedback-actions">
           <button type="button" class="cl-btn cl-btn-ghost" data-action="feedback-close" data-testid="feedback-dismiss" ${fb.sending ? 'disabled' : ''}>No thanks</button>
           <button type="button" class="cl-btn cl-btn-primary" data-action="feedback-submit" id="cl-feedback-submit" data-testid="feedback-submit" ${fb.sending || fb.message.trim().length < 4 ? 'disabled' : ''}>${icon('send', 16)} <span>${fb.sending ? 'Sending…' : 'Send feedback'}</span></button>
@@ -2350,6 +2355,7 @@ function openFeedback(opts = {}) {
     message: '',
     sending: false,
     error: '',
+    errorDetail: '',
     done: false,
   };
   root.classList.add('cl-modal-open');
@@ -2380,7 +2386,7 @@ function setFeedbackCategory(cat) {
   if (!fb || fb.sending || fb.done) return;
   if (!FEEDBACK_CATS.some((c) => c.key === cat)) return;
   fb.category = cat;
-  if (fb.error) { fb.error = ''; renderFeedbackModal('[data-testid="feedback-cat-' + cat + '"]'); return; }
+  if (fb.error) { fb.error = ''; fb.errorDetail = ''; renderFeedbackModal('[data-testid="feedback-cat-' + cat + '"]'); return; }
   updateFeedbackUI();
 }
 
@@ -2398,7 +2404,15 @@ async function submitFeedback() {
   }
   fb.sending = true;
   fb.error = '';
+  fb.errorDetail = '';
   updateFeedbackUI();
+  const fail = (message, detail) => {
+    if (!state.feedback) return;
+    state.feedback.sending = false;
+    state.feedback.error = message;
+    state.feedback.errorDetail = detail || '';
+    renderFeedbackModal('#cl-feedback-text');
+  };
   try {
     const res = await fetch(withToken(jobUrl('/feedback')), {
       method: 'POST',
@@ -2407,32 +2421,38 @@ async function submitFeedback() {
       cache: 'no-store',
     });
     if (!state.feedback) return;
+    const rawText = await res.text();
     let data = null;
-    try { data = await res.json(); } catch (_e) { data = null; }
+    if (rawText) {
+      try { data = JSON.parse(rawText); } catch (_e) { data = null; }
+    }
+    const apiErr = data && typeof data === 'object' && data.error ? data.error : null;
     if (res.status === 404) {
-      const msg = (data && data.error && data.error.message) || 'This session expired.';
-      state.feedback.sending = false;
-      state.feedback.error = msg;
-      renderFeedbackModal('#cl-feedback-text');
+      console.error('[PanelCut] feedback submit failed (session expired)', 404, apiErr || rawText.slice(0, 500));
+      fail((apiErr && apiErr.message) || 'This session expired.', apiErr && apiErr.detail);
       return;
     }
     if (!res.ok) {
-      const msg = (data && data.error && data.error.message) || 'Couldn’t send feedback right now. Try again, or email it instead.';
-      state.feedback.sending = false;
-      state.feedback.error = msg;
-      renderFeedbackModal('#cl-feedback-text');
+      const msg = (apiErr && apiErr.message) || 'Couldn’t send feedback right now. Try again, or email it instead.';
+      let detail = apiErr && typeof apiErr.detail === 'string' ? apiErr.detail : '';
+      if (!detail && isDevMode()) {
+        const snippet = String(rawText || '').replace(/\s+/g, ' ').trim().slice(0, 240);
+        detail = `HTTP ${res.status}${snippet ? ': ' + snippet : ''}`;
+      }
+      console.error('[PanelCut] feedback submit failed', res.status, apiErr || String(rawText || '').slice(0, 500));
+      fail(msg, detail);
       return;
     }
     state.feedback.sending = false;
     state.feedback.done = true;
     state.feedback.error = '';
+    state.feedback.errorDetail = '';
     renderFeedbackModal('[data-testid="feedback-done"]');
     announce('Feedback sent. Thank you.');
-  } catch (_err) {
-    if (!state.feedback) return;
-    state.feedback.sending = false;
-    state.feedback.error = 'Couldn’t reach the server. Check your connection, or email it instead.';
-    renderFeedbackModal('#cl-feedback-text');
+  } catch (err) {
+    console.error('[PanelCut] feedback submit network error', err);
+    const detail = isDevMode() ? String((err && err.message) || err) : '';
+    fail('Couldn’t reach the server. Check your connection, or email it instead.', detail);
   }
 }
 
@@ -2482,7 +2502,7 @@ function cropHTML(p) {
           </div>
           <div class="cl-crop-readout">
             <span class="cl-mono">Output size</span>
-            <strong class="cl-mono" id="cl-crop-out-dims">—</strong>
+            <strong class="cl-mono" id="cl-crop-out-dims">…</strong>
           </div>
           <div class="cl-crop-actions">
             <button type="button" class="cl-btn cl-btn-small cl-btn-ghost" data-action="crop-reset" id="cl-crop-reset" data-testid="crop-reset">${icon('refresh', 15)} <span>Reset crop</span></button>

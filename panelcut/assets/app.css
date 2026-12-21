@@ -1,5 +1,5 @@
 /* ==========================================================================
-   PanelCut — Panel Studio
+   PanelCut: Panel Studio
    "Editorial print studio meets an industrial cutting table."
    Paper / ink / one vermilion cutter accent. Styles live in the CCv2 shadow root.
    ========================================================================== */
@@ -7,7 +7,7 @@
 /* ---------- Self-hosted fonts ----------
    @font-face rules live in document scope (ui_app.py) because Chromium ignores
    font-face declarations inside shadow roots. They are served by
-   /api/assets/fonts/* from panelcut/assets/fonts/ — never a CDN. */
+   /api/assets/fonts/* from panelcut/assets/fonts/, never a CDN. */
 
 /* ---------- Tokens ---------- */
 #cl-app {
@@ -2577,6 +2577,19 @@
   text-decoration: underline;
   text-underline-offset: 3px;
   overflow-wrap: anywhere;
+}
+.cl-feedback-error-detail {
+  display: block;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(18, 17, 15, 0.08);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  line-height: 1.5;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
 }
 .cl-feedback-done { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 6px 0 2px; }
 .cl-feedback-done-icon {

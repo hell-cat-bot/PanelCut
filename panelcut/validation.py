@@ -171,7 +171,7 @@ def _validate_pdf(file: Any, display_name: str, dest: Path, remaining: int) -> S
             raise ValidationError("This PDF has no pages.", code="pdf_empty")
         if page_count > config.MAX_PDF_PAGES:
             raise ValidationError(
-                f"This PDF has {page_count} pages. PanelCut cuts one chapter per job — up to "
+                f"This PDF has {page_count} pages. PanelCut cuts one chapter per job, up to "
                 f"{config.MAX_PDF_PAGES} pages and {config.MAX_UPLOAD_MB} MB. "
                 "Split it into chapters and upload them one at a time.",
                 code="pdf_too_many_pages",
@@ -181,7 +181,7 @@ def _validate_pdf(file: Any, display_name: str, dest: Path, remaining: int) -> S
         raise
     except Exception as exc:
         raise ValidationError(
-            f"Couldn’t read “{display_name}”. The PDF may be damaged — re-export it and try again.",
+            f"Couldn’t read “{display_name}”. The PDF may be damaged. Re-export it and try again.",
             code="invalid_pdf",
         ) from exc
     finally:
@@ -266,7 +266,7 @@ def _validate_image(file: Any, display_name: str, dest: Path, page: int,
     pixels = w * h
     if pixels > config.MAX_IMAGE_PIXELS:
         raise ValidationError(
-            f"“{display_name}” is {pixels / 1_000_000:.1f} megapixels — the limit is "
+            f"“{display_name}” is {pixels / 1_000_000:.1f} megapixels. The limit is "
             f"{config.MAX_IMAGE_PIXELS // 1_000_000} MP per image.",
             code="image_too_large",
         )
@@ -324,14 +324,14 @@ def stage_upload(files: Iterable[Any], form: Any, incoming_root: Path) -> Staged
 
         if pdf_indices and (len(file_objs) > 1):
             raise ValidationError(
-                "Upload either one PDF or up to 10 images — not both. Remove the other files and try again.",
+                "Upload either one PDF or up to 10 images, not both. Remove the other files and try again.",
                 code="mixed_files",
             )
         if len(pdf_indices) > config.MAX_PDF_COUNT:
             raise ValidationError("Upload one PDF per job.", code="too_many_pdfs")
         if image_indices and len(image_indices) > config.MAX_IMAGES:
             raise ValidationError(
-                f"Up to {config.MAX_IMAGES} images per job — you selected {len(image_indices)}. "
+                f"Up to {config.MAX_IMAGES} images per job, but you selected {len(image_indices)}. "
                 "Remove the extras and try again.",
                 code="too_many_images",
                 extra={"max_images": config.MAX_IMAGES},
@@ -389,7 +389,7 @@ def stage_upload(files: Iterable[Any], form: Any, incoming_root: Path) -> Staged
                 mp = total_pixels / 1_000_000
                 limit = config.MAX_TOTAL_IMAGE_PIXELS // 1_000_000
                 raise ValidationError(
-                    f"These {len(image_indices)} images total {mp:.0f} megapixels — the limit is "
+                    f"These {len(image_indices)} images total {mp:.0f} megapixels. The limit is "
                     f"{limit} MP per job. Remove an image or export at a smaller size.",
                     code="images_too_large",
                 )

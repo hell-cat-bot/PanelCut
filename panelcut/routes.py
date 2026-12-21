@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from starlette.concurrency import run_in_threadpool
+from starlette.exceptions import HTTPException
+from starlette.formparsers import MultiPartException
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
@@ -77,13 +79,21 @@ def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list
             snap = mgr.get_snapshot(job.id, job.token, include_panels=False)
             snap["token"] = job.token
             return _json(snap, status_code=201)
+        except (MultiPartException, HTTPException) as exc:
+            if isinstance(exc, HTTPException) and exc.status_code not in (400, 413, 422):
+                raise
+            logger.info("create_job rejected a malformed multipart body: %s", exc)
+            return _error_response(ValidationError(
+                "That upload couldn’t be read. Pick your files again and retry.",
+                code="bad_upload",
+            ))
         except ApiError as exc:
             return _error_response(exc)
         except Exception:
             logger.exception("create_job failed")
             return _json({"error": {
                 "code": "internal_error",
-                "message": "Upload failed unexpectedly. Try again — if it keeps failing, refresh the page.",
+                "message": "Upload failed unexpectedly. Try again. If it keeps failing, refresh the page.",
             }}, 500)
 
     async def get_job(request: Request) -> Response:
@@ -204,14 +214,24 @@ def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list
                 raise ValidationError("Send valid JSON with your feedback.", code="bad_feedback") from exc
             note = await run_in_threadpool(
                 mgr.prepare_feedback, request.path_params["job_id"], token, payload)
+            origin = (
+                feedback.normalise_origin(request.headers.get("origin"))
+                or feedback.normalise_origin(str(request.base_url))
+                or ""
+            )
             try:
-                await run_in_threadpool(feedback.deliver, note)
-            except feedback.FeedbackDeliveryError:
-                # Never log the message contents - only the category.
-                logger.warning("feedback delivery failed (category=%s)", note.get("category", "other"))
+                await run_in_threadpool(feedback.deliver, note, origin=origin)
+            except feedback.FeedbackDeliveryError as exc:
+                # Never log the message contents - only category + diagnostics.
+                logger.warning(
+                    "feedback delivery failed (category=%s, kind=%s, status=%s, origin=%s): %s",
+                    note.get("category", "other"), exc.kind, exc.status, origin or "-", exc.message,
+                )
+                host = request.url.hostname or request.headers.get("host") or ""
+                detail = exc.detail() if config.dev_mode(host) else None
                 raise ApiError(
                     "Couldn’t send that just now. Email ayandeep76@gmail.com directly and it won’t get lost.",
-                    code="feedback_failed", status_code=502)
+                    code="feedback_failed", status_code=502, detail=detail) from exc
             return _json({"ok": True})
         except ApiError as exc:
             return _error_response(exc)

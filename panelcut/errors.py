@@ -9,15 +9,19 @@ class ApiError(Exception):
     """An error that maps cleanly onto a JSON API response."""
 
     def __init__(self, message: str, code: str = "bad_request", status_code: int = 400,
-                 extra: dict[str, Any] | None = None):
+                 extra: dict[str, Any] | None = None, detail: str | None = None):
         super().__init__(message)
         self.message = message
         self.code = code
         self.status_code = status_code
         self.extra = extra or {}
+        self.detail = detail
 
     def payload(self) -> dict[str, Any]:
-        body: dict[str, Any] = {"error": {"code": self.code, "message": self.message}}
+        error: dict[str, Any] = {"code": self.code, "message": self.message}
+        if self.detail:
+            error["detail"] = self.detail
+        body: dict[str, Any] = {"error": error}
         body.update(self.extra)
         return body
 

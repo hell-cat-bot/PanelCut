@@ -13,7 +13,7 @@ with Image.open(ASSETS_DIR / "favicon.png") as _favicon_img:
     _FAVICON = _favicon_img.convert("RGBA").copy()
 
 st.set_page_config(
-    page_title="PanelCut — Manhwa panel extractor",
+    page_title="PanelCut | Manhwa panel extractor",
     page_icon=_FAVICON,
     layout="wide",
     initial_sidebar_state="collapsed",
@@ -26,7 +26,7 @@ st.set_page_config(
 # Fonts must be declared here, in document scope: Chromium ignores @font-face
 # rules that live inside a shadow root, but it does let shadow trees use font
 # families registered by the host document. Files are self-hosted by
-# /api/assets/fonts/* (see panelcut/routes.py) — no runtime CDN.
+# /api/assets/fonts/* (see panelcut/routes.py), no runtime CDN.
 st.html(
     """
     <style>

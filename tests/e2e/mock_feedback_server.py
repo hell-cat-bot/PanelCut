@@ -11,7 +11,10 @@ Then either start this mock standalone::
 
 or let ``e2e_flow.py`` start it in-process via ``start_mock_feedback_server()``.
 The mock accepts ``POST /feedback``, replies like FormSubmit
-(``{"success": "true"}``) and records every JSON payload it receives.
+(``{"success": "true"}``) and records every JSON payload it receives. A message
+that starts with ``[reject]`` gets FormSubmit's rejection shape instead
+(HTTP 200 with ``{"success": "false", "message": "..."}``) so tests can check
+how the app surfaces upstream failures.
 """
 from __future__ import annotations
 
@@ -27,6 +30,9 @@ class MockFeedbackStore:
     def __init__(self) -> None:
         self.received: list[dict] = []
         self.lock = threading.Lock()
+
+
+REJECT_PREFIX = "[reject]"
 
 
 def make_handler(store: MockFeedbackStore, log_path: Path | None = None):
@@ -46,15 +52,27 @@ def make_handler(store: MockFeedbackStore, log_path: Path | None = None):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            message = str(payload.get("message", "")) if isinstance(payload, dict) else ""
+            rejected = message.lstrip().lower().startswith(REJECT_PREFIX)
             with store.lock:
-                store.received.append({"path": self.path, "payload": payload, "headers": dict(self.headers)})
+                store.received.append({
+                    "path": self.path, "payload": payload,
+                    "headers": dict(self.headers), "rejected": rejected,
+                })
                 if log_path:
                     try:
                         with open(log_path, "a", encoding="utf-8") as fh:
                             fh.write(json.dumps(payload, ensure_ascii=False) + "\n")
                     except OSError:
                         pass
-            body = json.dumps({"success": "true", "message": "Feedback received"}).encode("utf-8")
+            if rejected:
+                # Mirrors FormSubmit's 200 + {"success":"false"} rejection shape.
+                body = json.dumps({
+                    "success": "false",
+                    "message": "Simulated FormSubmit rejection: this form needs activation.",
+                }).encode("utf-8")
+            else:
+                body = json.dumps({"success": "true", "message": "Feedback received"}).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))

@@ -413,7 +413,7 @@ class JobManager:
             if job.phase == "finalizing":
                 return "Rendering previews"
             page = job.current_page or min(job.page_count, job.pages_done + 1)
-            return f"Extracting panels — page {page} of {job.page_count}"
+            return f"Extracting panels. Page {page} of {job.page_count}"
         if job.state == "completed":
             return "Ready to review"
         if job.state == "cancelled":
@@ -499,7 +499,7 @@ class JobManager:
                 eta = self._busy_eta_locked(now) + own_est
                 shutil.rmtree(staged.dir, ignore_errors=True)
                 raise BusyError(
-                    "PanelCut is handling a full queue right now — all "
+                    "PanelCut is handling a full queue right now. All "
                     f"{self.queue_capacity} waiting spots are taken. "
                     "Your files are still here; try again in a moment.",
                     eta,
@@ -771,7 +771,7 @@ class JobManager:
             hits = [t for t in self._feedback_hits.get(job.id, []) if now - t < config.FEEDBACK_RATE_WINDOW_SECONDS]
             if len(hits) >= config.FEEDBACK_RATE_LIMIT:
                 raise ApiError(
-                    "You’ve sent a few notes already — give it a few minutes before sending more.",
+                    "You’ve sent a few notes already. Give it a few minutes before sending more.",
                     code="feedback_rate_limited",
                     status_code=429,
                 )
@@ -931,7 +931,7 @@ class JobManager:
                 logger.exception("job %s failed", job.id)
                 self._finish_failed(
                     job,
-                    "Extraction failed unexpectedly. Re-export the file and try again — if it keeps failing, the file may be malformed.",
+                    "Extraction failed unexpectedly. Re-export the file and try again. If it keeps failing, the file may be malformed.",
                     "extraction_failed",
                 )
             finally:
@@ -1012,7 +1012,7 @@ class JobManager:
             low = message.lower()
             if "cannot open" in low or "cannot find" in low or "format" in low or "pdf" in low:
                 raise _JobFailure(
-                    "Couldn’t read this file. It may be damaged or unsupported — re-export it and try again.",
+                    "Couldn’t read this file. It may be damaged or unsupported. Re-export it and try again.",
                     "unreadable_source",
                 ) from exc
             raise
