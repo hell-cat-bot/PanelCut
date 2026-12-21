@@ -2548,6 +2548,77 @@ async function waitForFeedbackDelivery(deliveryId, fb) {
   } };
 }
 
+async function submitFeedbackDirect(fb) {
+  // Fallback for a backend that predates the async delivery route: FormSubmit's
+  // AJAX endpoint allows cross-origin posts, so the browser can wait on it
+  // directly (Cloud's proxy would cut a long server request short).  The
+  // payload is identical to feedback.build_payload(): no job, token or file data.
+  const cat = FEEDBACK_CATS.find((c) => c.key === fb.category) || FEEDBACK_CATS[FEEDBACK_CATS.length - 1];
+  const label = cat.label;
+  const version = (state.cfg && state.cfg.version) || '1.1.0';
+  const submittedAt = `${new Date().toISOString().slice(0, 19)}+00:00`;
+  const payload = {
+    category: label,
+    message: fb.message,
+    app: 'PanelCut',
+    version,
+    submitted_at: submittedAt,
+    _subject: `PanelCut feedback - ${label}`,
+    _template: 'table',
+    _captcha: 'false',
+  };
+  const failedMsg = 'Couldn’t send that just now. Email ayandeep76@gmail.com directly and it won’t get lost.';
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? window.setTimeout(() => controller.abort(), 180000) : null;
+  try {
+    const res = await fetch('https://formsubmit.co/ajax/ayandeep76@gmail.com', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body: JSON.stringify(payload),
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+    const rawText = await res.text();
+    let data = null;
+    if (rawText) {
+      try { data = JSON.parse(rawText); } catch (_e) { data = null; }
+    }
+    const snippet = String(rawText || '').replace(/\s+/g, ' ').trim();
+    if (!res.ok) {
+      console.error('[PanelCut] direct feedback submit failed', res.status, snippet.slice(0, 500));
+      return { ok: false, error: { message: failedMsg, detail: isDevMode() ? `HTTP ${res.status}${snippet ? ': ' + snippet.slice(0, 240) : ''}` : '' } };
+    }
+    if (data && typeof data === 'object') {
+      const ok = data.success === undefined ? null : String(data.success).trim().toLowerCase();
+      if (ok === 'true') return { ok: true };
+      if (ok === 'false') {
+        const reason = typeof data.message === 'string' ? data.message : '';
+        console.error('[PanelCut] direct feedback rejected', data);
+        return { ok: false, error: {
+          message: failedMsg,
+          detail: isDevMode() ? `Feedback service rejected the note: ${reason || 'unknown reason'} | Response: ${snippet.slice(0, 240)}` : '',
+        } };
+      }
+    }
+    console.error('[PanelCut] direct feedback unexpected response', res.status, snippet.slice(0, 500));
+    return { ok: false, error: {
+      message: failedMsg,
+      detail: isDevMode() ? `Unexpected response: HTTP ${res.status}${snippet ? ': ' + snippet.slice(0, 160) : ''}` : '',
+    } };
+  } catch (err) {
+    console.error('[PanelCut] direct feedback network error', err);
+    const aborted = !!(err && (err.name === 'AbortError' || String(err).includes('AbortError')));
+    return { ok: false, error: {
+      message: aborted
+        ? 'The feedback service took too long to respond. Email ayandeep76@gmail.com directly and it won’t get lost.'
+        : 'Couldn’t reach the feedback service. Check your connection, or email it instead.',
+      detail: isDevMode() ? String((err && err.message) || err) : '',
+    } };
+  } finally {
+    if (timer) window.clearTimeout(timer);
+  }
+}
+
 function openFeedback(opts = {}) {
   if (state.view !== 'review' || state.crop || state.feedback) return;
   if (state.cfg.feedbackEnabled === false) return;
@@ -2638,7 +2709,21 @@ async function submitFeedback() {
     renderFeedbackModal('[data-testid="feedback-done"]');
     announce('Feedback sent. Thank you.');
   };
+  const tick = window.setInterval(() => {
+    if (!isCurrent()) return;
+    fbRef.sendingElapsed = Math.max(0, Math.round((Date.now() - fbRef.sentStartedAt) / 1000));
+    updateFeedbackUI();
+  }, 1000);
   try {
+    if (!state.cfg.feedbackAsync) {
+      // Older backend without the async feedback route: post from the browser.
+      const direct = await submitFeedbackDirect(fbRef);
+      if (!isCurrent() || direct.cancelled) return;
+      if (direct.ok) { succeed(); return; }
+      const derr = direct.error || {};
+      fail(derr.message || 'Couldn’t send that just now. Email ayandeep76@gmail.com directly and it won’t get lost.', derr.detail || '');
+      return;
+    }
     const res = await fetch(withToken(jobUrl('/feedback')), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
@@ -2682,6 +2767,8 @@ async function submitFeedback() {
     console.error('[PanelCut] feedback submit network error', err);
     const detail = isDevMode() ? String((err && err.message) || err) : '';
     fail('Couldn’t reach the server. Check your connection, or email it instead.', detail);
+  } finally {
+    window.clearInterval(tick);
   }
 }
 

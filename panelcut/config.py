@@ -161,5 +161,6 @@ def public_config() -> dict:
         "ttlMinutes": JOB_IDLE_TTL_SECONDS // 60,
         "feedbackEnabled": feedback_enabled(),
         "feedbackMaxChars": FEEDBACK_MAX_CHARS,
+        "feedbackAsync": True,
         "devMode": dev_mode(),
     }
