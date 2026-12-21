@@ -83,6 +83,12 @@ FEEDBACK_MAX_CHARS = 1200
 FEEDBACK_RATE_LIMIT = 3                 # submissions ...
 FEEDBACK_RATE_WINDOW_SECONDS = 600      # ... per job per 10 minutes
 FEEDBACK_CATEGORIES = ("feature", "improve", "bug", "other")
+# FormSubmit can take 60-100 s to answer after sending the mail.  The route
+# waits this long synchronously (fast local webhooks still feel instant), then
+# returns 202 and the browser polls for delivery status while the request keeps
+# running in a background thread.
+FEEDBACK_FAST_WAIT_SECONDS = 2.0
+FEEDBACK_DELIVERY_TIMEOUT_SECONDS = 150.0
 
 
 def get_feedback_webhook() -> str:

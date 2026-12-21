@@ -2591,6 +2591,21 @@
   white-space: pre-wrap;
   user-select: text;
 }
+.cl-feedback-wait {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1.5px dashed var(--line-strong);
+  border-radius: 12px;
+  background: rgba(18, 17, 15, 0.04);
+  font-size: 0.84rem;
+  line-height: 1.5;
+  color: var(--body);
+}
+.cl-feedback-wait[hidden] { display: none; }
+.cl-feedback-wait svg { flex: none; margin-top: 3px; color: var(--accent-deep); }
 .cl-feedback-done { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; padding: 6px 0 2px; }
 .cl-feedback-done-icon {
   display: inline-flex;

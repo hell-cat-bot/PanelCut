@@ -2410,6 +2410,7 @@ function feedbackHTML() {
   }
   const cats = FEEDBACK_CATS.map((c) => `<button type="button" class="cl-feedback-cat" data-action="feedback-category" data-cat="${c.key}" aria-pressed="${fb.category === c.key}" data-testid="feedback-cat-${c.key}">${esc(c.label)}</button>`).join('');
   const err = fb.error ? `<div class="cl-feedback-error" role="alert" data-testid="feedback-error"><span>${esc(fb.error)}</span>${fb.errorDetail ? `<code class="cl-feedback-error-detail" data-testid="feedback-error-detail">${esc(fb.errorDetail)}</code>` : ''}${fb.message.trim() ? `<a href="${esc(feedbackMailto(fb.message, fb.category))}">Email it instead: ${CONTACT_EMAIL}</a>` : ''}</div>` : '';
+  const wait = `<p class="cl-feedback-wait" data-testid="feedback-wait" id="cl-feedback-wait" ${fb.sending ? '' : 'hidden'}>${icon('clock', 15)} <span>Sending your note… FormSubmit can take up to two minutes. Keep this tab open.</span></p>`;
   const count = `${fb.message.length} / ${max}`;
   return `<div class="cl-modal-backdrop" id="cl-feedback-backdrop">
     <div class="cl-modal cl-feedback-modal" role="dialog" aria-modal="true" aria-labelledby="cl-feedback-title" data-testid="feedback-modal">
@@ -2423,6 +2424,7 @@ function feedbackHTML() {
       <div class="cl-feedback-body">
         <p class="cl-feedback-lead">Your ZIP is on its way. While it saves: what’s missing, what felt clunky, or what would you add next? Every note is read and shapes what gets built.</p>
         ${err}
+        ${wait}
         <div>
           <span class="cl-feedback-label" id="cl-feedback-kind-label">What kind of note is this?</span>
           <div class="cl-feedback-cats" role="group" aria-labelledby="cl-feedback-kind-label">${cats}</div>
@@ -2469,10 +2471,81 @@ function updateFeedbackUI() {
   if (counter) counter.textContent = `${fb.message.length} / ${state.cfg.feedbackMaxChars || FEEDBACK_MAX}`;
   const submit = modal.querySelector('#cl-feedback-submit');
   if (submit) {
+    const secs = Math.max(0, fb.sendingElapsed || 0);
     submit.disabled = !!fb.sending || fb.message.trim().length < 4;
-    submit.innerHTML = `${icon('send', 16)} <span>${fb.sending ? 'Sending…' : 'Send feedback'}</span>`;
+    submit.innerHTML = `${icon('send', 16)} <span>${fb.sending ? (secs >= 1 ? `Sending… ${secs}s` : 'Sending…') : 'Send feedback'}</span>`;
   }
+  const waitEl = modal.querySelector('#cl-feedback-wait');
+  if (waitEl) waitEl.hidden = !fb.sending;
   modal.querySelectorAll('[data-action="feedback-close"]').forEach((b) => { b.disabled = !!fb.sending; });
+}
+
+function feedbackDelay(ms) {
+  return new Promise((resolve) => window.setTimeout(resolve, ms));
+}
+
+async function waitForFeedbackDelivery(deliveryId, fb) {
+  const started = fb.sentStartedAt || Date.now();
+  const deadline = started + 180000;
+  let badPolls = 0;
+  const lostMsg = 'Couldn’t check whether the feedback was sent. Email ayandeep76@gmail.com directly to be sure.';
+  while (Date.now() < deadline) {
+    if (state.feedback !== fb || fb.done) return { cancelled: true };
+    fb.sendingElapsed = Math.max(0, Math.round((Date.now() - started) / 1000));
+    updateFeedbackUI();
+    let res = null;
+    let data = null;
+    try {
+      res = await fetch(withToken(jobUrl(`/feedback/${encodeURIComponent(deliveryId)}`)), {
+        headers: { 'Accept': 'application/json' },
+        cache: 'no-store',
+      });
+      const rawText = await res.text();
+      if (rawText) {
+        try { data = JSON.parse(rawText); } catch (_e) { data = null; }
+      }
+    } catch (err) {
+      badPolls += 1;
+      if (badPolls >= 5) {
+        console.error('[PanelCut] feedback status network error', err);
+        return { ok: false, error: { message: lostMsg, detail: isDevMode() ? String((err && err.message) || err) : '' } };
+      }
+      await feedbackDelay(1200);
+      continue;
+    }
+    if (!res.ok) {
+      const apiErr = data && typeof data === 'object' && data.error ? data.error : null;
+      if (res.status === 404 || res.status === 401 || res.status === 403) {
+        console.error('[PanelCut] feedback status failed', res.status, apiErr || data);
+        return { ok: false, error: {
+          message: (apiErr && apiErr.message) || 'That feedback request expired. Send it again or email ayandeep76@gmail.com.',
+          detail: (apiErr && apiErr.detail) || '',
+        } };
+      }
+      badPolls += 1;
+      if (badPolls >= 5) {
+        console.error('[PanelCut] feedback status failed', res.status, apiErr || data);
+        return { ok: false, error: { message: lostMsg, detail: (apiErr && apiErr.detail) || '' } };
+      }
+      await feedbackDelay(1200);
+      continue;
+    }
+    badPolls = 0;
+    if (data && data.status === 'sent') return { ok: true };
+    if (data && data.status === 'failed') {
+      const apiErr = data.error && typeof data.error === 'object' ? data.error : {};
+      console.error('[PanelCut] feedback delivery failed', data);
+      return { ok: false, error: {
+        message: apiErr.message || 'Couldn’t send that just now. Email ayandeep76@gmail.com directly and it won’t get lost.',
+        detail: apiErr.detail || '',
+      } };
+    }
+    await feedbackDelay(1000);
+  }
+  return { ok: false, error: {
+    message: 'The feedback service took too long to respond. Email ayandeep76@gmail.com directly and it won’t get lost.',
+    detail: isDevMode() ? 'No confirmation within 180 seconds.' : '',
+  } };
 }
 
 function openFeedback(opts = {}) {
@@ -2489,6 +2562,8 @@ function openFeedback(opts = {}) {
     category: 'feature',
     message: '',
     sending: false,
+    sendingElapsed: 0,
+    sentStartedAt: 0,
     error: '',
     errorDetail: '',
     done: false,
@@ -2538,30 +2613,54 @@ async function submitFeedback() {
     return;
   }
   fb.sending = true;
+  fb.sendingElapsed = 0;
+  fb.sentStartedAt = Date.now();
   fb.error = '';
   fb.errorDetail = '';
   updateFeedbackUI();
+  const fbRef = fb;
+  const isCurrent = () => state.feedback === fbRef;
   const fail = (message, detail) => {
-    if (!state.feedback) return;
-    state.feedback.sending = false;
-    state.feedback.error = message;
-    state.feedback.errorDetail = detail || '';
+    if (!isCurrent()) return;
+    fbRef.sending = false;
+    fbRef.sendingElapsed = 0;
+    fbRef.error = message;
+    fbRef.errorDetail = detail || '';
     renderFeedbackModal('#cl-feedback-text');
+  };
+  const succeed = () => {
+    if (!isCurrent()) return;
+    fbRef.sending = false;
+    fbRef.sendingElapsed = 0;
+    fbRef.done = true;
+    fbRef.error = '';
+    fbRef.errorDetail = '';
+    renderFeedbackModal('[data-testid="feedback-done"]');
+    announce('Feedback sent. Thank you.');
   };
   try {
     const res = await fetch(withToken(jobUrl('/feedback')), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify({ category: fb.category, message: fb.message }),
+      body: JSON.stringify({ category: fbRef.category, message: fbRef.message }),
       cache: 'no-store',
     });
-    if (!state.feedback) return;
+    if (!isCurrent()) return;
     const rawText = await res.text();
     let data = null;
     if (rawText) {
       try { data = JSON.parse(rawText); } catch (_e) { data = null; }
     }
     const apiErr = data && typeof data === 'object' && data.error ? data.error : null;
+    if (res.status === 202 && data && typeof data === 'object' && data.id) {
+      // FormSubmit is slow: the server kept the delivery running and we poll it.
+      const out = await waitForFeedbackDelivery(data.id, fbRef);
+      if (!isCurrent() || out.cancelled) return;
+      if (out.ok) { succeed(); return; }
+      const err = out.error || {};
+      fail(err.message || 'Couldn’t send that just now. Email ayandeep76@gmail.com directly and it won’t get lost.', err.detail || '');
+      return;
+    }
     if (res.status === 404) {
       console.error('[PanelCut] feedback submit failed (session expired)', 404, apiErr || rawText.slice(0, 500));
       fail((apiErr && apiErr.message) || 'This session expired.', apiErr && apiErr.detail);
@@ -2578,12 +2677,7 @@ async function submitFeedback() {
       fail(msg, detail);
       return;
     }
-    state.feedback.sending = false;
-    state.feedback.done = true;
-    state.feedback.error = '';
-    state.feedback.errorDetail = '';
-    renderFeedbackModal('[data-testid="feedback-done"]');
-    announce('Feedback sent. Thank you.');
+    succeed();
   } catch (err) {
     console.error('[PanelCut] feedback submit network error', err);
     const detail = isDevMode() ? String((err && err.message) || err) : '';

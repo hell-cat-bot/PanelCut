@@ -242,6 +242,7 @@ class JobManager:
         self.speed_s_per_mp = _clamp(float(speed_prior), config.SPEED_MIN_S_PER_MP, config.SPEED_MAX_S_PER_MP)
         self.completed_jobs_seen = 0
         self._feedback_hits: dict[str, list[float]] = {}
+        self._feedback_deliveries: dict[str, dict[str, Any]] = {}
 
         self._stop = threading.Event()
         self._worker = threading.Thread(target=self._worker_loop, name="panelcut-worker", daemon=True)
@@ -788,6 +789,72 @@ class JobManager:
                         self._feedback_hits.pop(jid, None)
         return {"category": raw_cat, "message": text}
 
+    def start_feedback_delivery(self, job_id: str, token: str | None) -> str:
+        """Register an in-flight feedback delivery for a completed job."""
+        now = _now()
+        with self.cv:
+            job = self._auth_locked(job_id, token)
+            job.last_access = now
+            if job.state != "completed":
+                raise ApiError("Feedback opens once your chapter has been cut.", code="not_ready", status_code=409)
+            delivery_id = secrets.token_urlsafe(12)
+            self._feedback_deliveries[delivery_id] = {
+                "id": delivery_id,
+                "job_id": job.id,
+                "status": "sending",
+                "error": None,
+                "created_at": now,
+                "updated_at": now,
+            }
+            if len(self._feedback_deliveries) > 128:
+                cutoff = now - 1800
+                for did, rec in list(self._feedback_deliveries.items()):
+                    if rec.get("status") != "sending" and rec.get("updated_at", 0.0) < cutoff:
+                        self._feedback_deliveries.pop(did, None)
+            return delivery_id
+
+    def finish_feedback_delivery(self, delivery_id: str, error: dict[str, Any] | None = None) -> None:
+        """Mark a background feedback delivery as sent or failed."""
+        with self.cv:
+            rec = self._feedback_deliveries.get(str(delivery_id))
+            if rec is None:
+                return
+            rec["status"] = "sent" if error is None else "failed"
+            rec["error"] = error
+            rec["updated_at"] = _now()
+            self.cv.notify_all()
+
+    def wait_feedback_delivery(self, delivery_id: str, timeout: float) -> dict[str, Any]:
+        """Wait briefly for a delivery to settle (fast local webhooks)."""
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        with self.cv:
+            while True:
+                rec = self._feedback_deliveries.get(str(delivery_id))
+                if rec is None:
+                    return {"id": str(delivery_id), "status": "expired", "error": None}
+                if rec.get("status") != "sending":
+                    return {"id": rec["id"], "status": rec["status"], "error": rec.get("error")}
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return {"id": rec["id"], "status": "sending", "error": None}
+                self.cv.wait(remaining)
+
+    def feedback_delivery_status(self, job_id: str, token: str | None, delivery_id: str) -> dict[str, Any]:
+        """Return the delivery state for polling, scoped to an authenticated job."""
+        with self.cv:
+            job = self._auth_locked(job_id, token)
+            job.last_access = _now()
+            rec = self._feedback_deliveries.get(str(delivery_id))
+            if rec is None or rec.get("job_id") != job.id:
+                raise ApiError(
+                    "That feedback request expired. Send it again.",
+                    code="feedback_not_found", status_code=404,
+                )
+            out: dict[str, Any] = {"id": rec["id"], "status": rec["status"]}
+            if rec.get("error") is not None:
+                out["error"] = rec["error"]
+            return out
+
     def restore_all(self, job_id: str, token: str | None) -> dict[str, Any]:
         now = _now()
         with self.cv:
@@ -1146,6 +1213,7 @@ class JobManager:
     def cleanup_expired(self) -> int:
         now = _now()
         victims: list[Job] = []
+        victim_ids: set[str] = set()
         with self.cv:
             for job_id, job in list(self.jobs.items()):
                 if job.state not in TERMINAL_STATES:
@@ -1154,8 +1222,15 @@ class JobManager:
                 too_old = (now - job.created_at) > self.job_max_ttl
                 if idle > self.job_idle_ttl or too_old:
                     victims.append(job)
+                    victim_ids.add(job_id)
                     self.jobs.pop(job_id, None)
                     self._feedback_hits.pop(job_id, None)
+            cutoff = now - config.FEEDBACK_RATE_WINDOW_SECONDS
+            for delivery_id, rec in list(self._feedback_deliveries.items()):
+                if rec.get("job_id") in victim_ids:
+                    self._feedback_deliveries.pop(delivery_id, None)
+                elif rec.get("status") != "sending" and rec.get("updated_at", 0.0) < cutoff:
+                    self._feedback_deliveries.pop(delivery_id, None)
             if victims:
                 self.cv.notify_all()
         for job in victims:

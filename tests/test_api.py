@@ -625,6 +625,60 @@ def test_feedback_api_validation_forwarding_and_rate_limit(api, tmp_path: Path, 
     assert res.status_code == 429 and res.json()["error"]["code"] == "feedback_rate_limited"
 
 
+def test_feedback_slow_delivery_returns_202_and_polls(api, tmp_path: Path, monkeypatch):
+    import threading
+
+    client, _manager = api
+    job_id, token, _snap = _completed_classic_job(client, tmp_path, "fb-client-slow")
+    import panelcut.feedback as feedback_mod
+
+    release = threading.Event()
+    started = threading.Event()
+    calls = []
+
+    def slow_deliver(payload, *, origin=None):
+        calls.append({"payload": dict(payload), "origin": origin})
+        started.set()
+        if not release.wait(5):
+            raise feedback_mod.FeedbackDeliveryError(
+                "Feedback request timed out after 150 seconds.", kind="network")
+
+    monkeypatch.setattr(feedback_mod, "deliver", slow_deliver)
+    monkeypatch.setattr(config, "FEEDBACK_FAST_WAIT_SECONDS", 0.05)
+    try:
+        res = client.post(f"/api/jobs/{job_id}/feedback", params={"token": token},
+                          json={"category": "bug", "message": "Slow but sure"})
+        assert res.status_code == 202, res.text
+        body = res.json()
+        assert body["ok"] is True and body["status"] == "sending" and body["id"]
+        delivery_id = body["id"]
+        assert started.wait(2)
+
+        # status polling requires the job token; unknown deliveries are 404
+        assert client.get(f"/api/jobs/{job_id}/feedback/{delivery_id}").status_code == 401
+        assert client.get(f"/api/jobs/{job_id}/feedback/{delivery_id}",
+                          params={"token": "wrong-token"}).status_code == 404
+        assert client.get(f"/api/jobs/{job_id}/feedback/not-a-delivery",
+                          params={"token": token}).status_code == 404
+        pending = client.get(f"/api/jobs/{job_id}/feedback/{delivery_id}", params={"token": token})
+        assert pending.status_code == 200 and pending.json() == {"id": delivery_id, "status": "sending"}
+
+        release.set()
+        result = None
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            result = client.get(f"/api/jobs/{job_id}/feedback/{delivery_id}", params={"token": token})
+            assert result.status_code == 200
+            if result.json()["status"] != "sending":
+                break
+            time.sleep(0.01)
+        assert result is not None and result.json() == {"id": delivery_id, "status": "sent"}
+        assert calls == [{"payload": {"category": "bug", "message": "Slow but sure"},
+                          "origin": "http://testserver"}]
+    finally:
+        release.set()
+
+
 def test_feedback_delivery_failure_and_disable(api, tmp_path: Path, monkeypatch):
     client, _manager = api
     job_id, token, _snap = _completed_classic_job(client, tmp_path, "fb-client-2")

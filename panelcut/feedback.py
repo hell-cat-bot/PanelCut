@@ -12,6 +12,10 @@ through a web server..."}`` and never sends the activation email).  Callers
 therefore pass the browser's ``Origin`` header (or the app's own base URL) and
 we send a sanitised ``Referer`` built from the bare origin - never the
 browser's full URL, which could contain a job token.
+
+FormSubmit can take a minute or more to answer after queueing the email, so the
+route runs ``deliver`` in a background thread and lets the browser poll for the
+result instead of holding one long Cloud HTTP request open.
 """
 
 from __future__ import annotations
@@ -162,7 +166,7 @@ def deliver(payload: dict[str, Any], *, origin: str | None = None) -> None:
     req = urllib.request.Request(webhook, data=data, method="POST", headers=headers)
 
     try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=config.FEEDBACK_DELIVERY_TIMEOUT_SECONDS) as resp:
             status = int(getattr(resp, "status", 200))
             content_type = str(resp.headers.get("Content-Type") or "")
             raw = resp.read(MAX_RESPONSE_BYTES) or b""
@@ -183,7 +187,8 @@ def deliver(payload: dict[str, Any], *, origin: str | None = None) -> None:
         ) from exc
     except (TimeoutError, socket.timeout) as exc:
         raise FeedbackDeliveryError(
-            "Feedback request timed out after 10 seconds.", kind="network") from exc
+            f"Feedback request timed out after {int(config.FEEDBACK_DELIVERY_TIMEOUT_SECONDS)} seconds.",
+            kind="network") from exc
     except urllib.error.URLError as exc:
         reason = getattr(exc, "reason", exc)
         raise FeedbackDeliveryError(

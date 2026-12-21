@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import shutil
+import threading
 from pathlib import Path
 from typing import Any, Callable
 
@@ -85,6 +86,44 @@ def _internal_upload_error(what: str) -> JSONResponse:
             f"{what} failed unexpectedly. Try again. If it keeps failing, refresh the page."
         ),
     }}, 500)
+
+
+FEEDBACK_FAILED_MESSAGE = (
+    "Couldn’t send that just now. Email ayandeep76@gmail.com directly and it won’t get lost."
+)
+
+
+def _feedback_failure_error(exc: feedback.FeedbackDeliveryError, host: str) -> dict[str, Any]:
+    error: dict[str, Any] = {"code": "feedback_failed", "message": FEEDBACK_FAILED_MESSAGE}
+    detail = exc.detail() if config.dev_mode(host) else None
+    if detail:
+        error["detail"] = detail
+    return error
+
+
+def _deliver_feedback_in_background(mgr: JobManager, delivery_id: str, note: dict[str, Any],
+                                    origin: str, host: str) -> None:
+    """Forward one note outside the HTTP request (FormSubmit can take ~90 s)."""
+    error: dict[str, Any] | None = None
+    try:
+        feedback.deliver(note, origin=origin)
+    except feedback.FeedbackDeliveryError as exc:
+        # Never log the message contents - only category + diagnostics.
+        logger.warning(
+            "feedback delivery failed (category=%s, kind=%s, status=%s, origin=%s): %s",
+            note.get("category", "other"), exc.kind, exc.status, origin or "-", exc.message,
+        )
+        error = _feedback_failure_error(exc, host)
+    except Exception:
+        logger.exception(
+            "feedback delivery crashed (category=%s, delivery=%s)",
+            note.get("category", "other"), delivery_id,
+        )
+        error = {"code": "feedback_failed", "message": FEEDBACK_FAILED_MESSAGE}
+        if config.dev_mode(host):
+            error["detail"] = "Unexpected feedback delivery error."
+    finally:
+        mgr.finish_feedback_delivery(delivery_id, error)
 
 
 def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list[Route]:
@@ -332,32 +371,58 @@ def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list
                 payload = await request.json()
             except Exception as exc:
                 raise ValidationError("Send valid JSON with your feedback.", code="bad_feedback") from exc
-            note = await run_in_threadpool(
-                mgr.prepare_feedback, request.path_params["job_id"], token, payload)
+            job_id = request.path_params["job_id"]
+            note = await run_in_threadpool(mgr.prepare_feedback, job_id, token, payload)
+            delivery_id = await run_in_threadpool(mgr.start_feedback_delivery, job_id, token)
             origin = (
                 feedback.normalise_origin(request.headers.get("origin"))
                 or feedback.normalise_origin(str(request.base_url))
                 or ""
             )
-            try:
-                await run_in_threadpool(feedback.deliver, note, origin=origin)
-            except feedback.FeedbackDeliveryError as exc:
-                # Never log the message contents - only category + diagnostics.
-                logger.warning(
-                    "feedback delivery failed (category=%s, kind=%s, status=%s, origin=%s): %s",
-                    note.get("category", "other"), exc.kind, exc.status, origin or "-", exc.message,
-                )
-                host = request.url.hostname or request.headers.get("host") or ""
-                detail = exc.detail() if config.dev_mode(host) else None
+            host = request.url.hostname or request.headers.get("host") or ""
+            threading.Thread(
+                target=_deliver_feedback_in_background,
+                args=(mgr, delivery_id, note, origin, host),
+                name=f"panelcut-feedback-{delivery_id}",
+                daemon=True,
+            ).start()
+            result = await run_in_threadpool(
+                mgr.wait_feedback_delivery, delivery_id, config.FEEDBACK_FAST_WAIT_SECONDS)
+            status = result.get("status")
+            if status == "sent":
+                return _json({"ok": True})
+            if status == "failed":
+                return _json({"error": result.get("error") or {
+                    "code": "feedback_failed", "message": FEEDBACK_FAILED_MESSAGE,
+                }}, 502)
+            if status != "sending":
                 raise ApiError(
-                    "Couldn’t send that just now. Email ayandeep76@gmail.com directly and it won’t get lost.",
-                    code="feedback_failed", status_code=502, detail=detail) from exc
-            return _json({"ok": True})
+                    "That feedback request expired. Send it again.",
+                    code="feedback_not_found", status_code=404)
+            # Slow upstream (FormSubmit): the browser polls the delivery status.
+            return _json({"ok": True, "id": delivery_id, "status": "sending"}, 202)
         except ApiError as exc:
             return _error_response(exc)
         except Exception:
             logger.exception("submit_feedback failed")
             return _json({"error": {"code": "internal_error", "message": "Could not send feedback right now."}}, 500)
+
+    async def feedback_delivery(request: Request) -> Response:
+        mgr = manager_getter()
+        try:
+            token = _require_token(request)
+            result = await run_in_threadpool(
+                mgr.feedback_delivery_status,
+                request.path_params["job_id"], token, request.path_params["delivery_id"],
+            )
+            return _json(result)
+        except ApiError as exc:
+            return _error_response(exc)
+        except Exception:
+            logger.exception("feedback_delivery failed")
+            return _json({"error": {
+                "code": "internal_error", "message": "Could not check feedback delivery.",
+            }}, 500)
 
     async def export_zip(request: Request) -> Response:
         mgr = manager_getter()
@@ -390,6 +455,7 @@ def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list
         Route("/api/jobs/{job_id}/panels/{panel_id}/duplicate", duplicate_panel, methods=["POST"]),
         Route("/api/jobs/{job_id}/panels/{panel_id}", patch_panel, methods=["PATCH"]),
         Route("/api/jobs/{job_id}/feedback", submit_feedback, methods=["POST"]),
+        Route("/api/jobs/{job_id}/feedback/{delivery_id}", feedback_delivery, methods=["GET"]),
         Route("/api/jobs/{job_id}/export.zip", export_zip, methods=["GET"]),
         Route("/api/jobs/{job_id}/cancel", cancel_job, methods=["POST"]),
         Route("/api/jobs/{job_id}", get_job, methods=["GET"]),
