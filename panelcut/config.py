@@ -107,14 +107,20 @@ def feedback_enabled() -> bool:
 
 
 def feedback_transport() -> str:
-    """Where the browser sends a note: direct for FormSubmit, server otherwise.
+    """How the UI handles the default FormSubmit endpoint vs custom webhooks.
 
-    Community Cloud's outbound connection to FormSubmit can time out while the
-    browser's CORS-enabled request succeeds, so the default endpoint is posted
-    straight from the page.  Custom webhooks keep the validated, rate-limited
-    server route (and so do API clients).
+    ``"relay"`` is the default endpoint: the UI confirms instantly and hands the
+    note to the server route, whose background thread delivers it to FormSubmit
+    (so closing the tab cannot cancel delivery).  ``"server"`` is a custom
+    webhook: the UI waits for the server's validation/delivery result.
+
+    ``PANELCUT_FEEDBACK_TRANSPORT`` can force either mode (used by tests and
+    custom deployments).
     """
-    return "browser" if get_feedback_webhook() == FEEDBACK_WEBHOOK_DEFAULT else "server"
+    override = (os.environ.get("PANELCUT_FEEDBACK_TRANSPORT") or "").strip().lower()
+    if override in ("relay", "server"):
+        return override
+    return "relay" if get_feedback_webhook() == FEEDBACK_WEBHOOK_DEFAULT else "server"
 
 
 def dev_mode(hostname: str | None = None) -> bool:

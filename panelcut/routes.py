@@ -6,6 +6,7 @@ import json
 import logging
 import shutil
 import threading
+import time
 from pathlib import Path
 from typing import Any, Callable
 
@@ -101,27 +102,53 @@ def _feedback_failure_error(exc: feedback.FeedbackDeliveryError, host: str) -> d
     return error
 
 
+_FEEDBACK_DELIVERY_RETRY_DELAYS = (2.0,)
+
+
+def _feedback_error_is_retryable(exc: feedback.FeedbackDeliveryError) -> bool:
+    if exc.kind in ("network", "unexpected_response"):
+        return True
+    if exc.kind == "http":
+        return exc.status is None or exc.status >= 500 or exc.status == 429
+    return False
+
+
 def _deliver_feedback_in_background(mgr: JobManager, delivery_id: str, note: dict[str, Any],
                                     origin: str, host: str) -> None:
-    """Forward one note outside the HTTP request (FormSubmit can take ~90 s)."""
+    """Forward one note outside the HTTP request (FormSubmit can take ~90 s).
+
+    Transient upstream/network failures get one quiet retry.  Delivery belongs
+    to this server thread, so the visitor's page may close right after Send.
+    """
+    attempts = len(_FEEDBACK_DELIVERY_RETRY_DELAYS) + 1
     error: dict[str, Any] | None = None
     try:
-        feedback.deliver(note, origin=origin)
-    except feedback.FeedbackDeliveryError as exc:
-        # Never log the message contents - only category + diagnostics.
-        logger.warning(
-            "feedback delivery failed (category=%s, kind=%s, status=%s, origin=%s): %s",
-            note.get("category", "other"), exc.kind, exc.status, origin or "-", exc.message,
-        )
-        error = _feedback_failure_error(exc, host)
-    except Exception:
-        logger.exception(
-            "feedback delivery crashed (category=%s, delivery=%s)",
-            note.get("category", "other"), delivery_id,
-        )
-        error = {"code": "feedback_failed", "message": FEEDBACK_FAILED_MESSAGE}
-        if config.dev_mode(host):
-            error["detail"] = "Unexpected feedback delivery error."
+        for attempt in range(1, attempts + 1):
+            error = None
+            try:
+                feedback.deliver(note, origin=origin)
+                break
+            except feedback.FeedbackDeliveryError as exc:
+                # Never log the message contents - only category + diagnostics.
+                logger.warning(
+                    "feedback delivery attempt %d/%d failed (category=%s, kind=%s, status=%s, origin=%s): %s",
+                    attempt, attempts, note.get("category", "other"), exc.kind, exc.status,
+                    origin or "-", exc.message,
+                )
+                error = _feedback_failure_error(exc, host)
+                if attempt >= attempts or not _feedback_error_is_retryable(exc):
+                    break
+            except Exception:
+                logger.exception(
+                    "feedback delivery crashed (category=%s, delivery=%s, attempt=%d/%d)",
+                    note.get("category", "other"), delivery_id, attempt, attempts,
+                )
+                error = {"code": "feedback_failed", "message": FEEDBACK_FAILED_MESSAGE}
+                if config.dev_mode(host):
+                    error["detail"] = "Unexpected feedback delivery error."
+                if attempt >= attempts:
+                    break
+            time.sleep(_FEEDBACK_DELIVERY_RETRY_DELAYS[min(attempt - 1, len(_FEEDBACK_DELIVERY_RETRY_DELAYS) - 1)])
     finally:
         mgr.finish_feedback_delivery(delivery_id, error)
 

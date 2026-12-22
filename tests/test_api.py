@@ -729,10 +729,50 @@ def test_feedback_delivery_failure_and_disable(api, tmp_path: Path, monkeypatch)
     monkeypatch.delenv("PANELCUT_FEEDBACK_WEBHOOK", raising=False)
     assert config.public_config()["feedbackEnabled"] is True
     assert config.public_config()["feedbackAsync"] is True
-    assert config.public_config()["feedbackTransport"] == "browser"
+    assert config.public_config()["feedbackTransport"] == "relay"
     monkeypatch.setenv("PANELCUT_FEEDBACK_WEBHOOK", "http://127.0.0.1:9/feedback")
     assert config.public_config()["feedbackTransport"] == "server"
+    monkeypatch.setenv("PANELCUT_FEEDBACK_TRANSPORT", "relay")
+    assert config.public_config()["feedbackTransport"] == "relay"
+    monkeypatch.setenv("PANELCUT_FEEDBACK_TRANSPORT", "server")
+    assert config.public_config()["feedbackTransport"] == "server"
+    monkeypatch.delenv("PANELCUT_FEEDBACK_TRANSPORT", raising=False)
     monkeypatch.delenv("PANELCUT_FEEDBACK_WEBHOOK", raising=False)
+
+
+def test_feedback_retries_transient_delivery_failure(api, tmp_path: Path, monkeypatch):
+    client, _manager = api
+    job_id, token, _snap = _completed_classic_job(client, tmp_path, "fb-client-retry")
+    import panelcut.feedback as feedback_mod
+    import panelcut.routes as routes_mod
+
+    calls = []
+
+    def flaky(payload, *, origin=None):
+        calls.append(dict(payload))
+        if len(calls) == 1:
+            raise feedback_mod.FeedbackDeliveryError(
+                "Feedback service returned HTTP 500", kind="http", status=500)
+
+    monkeypatch.setattr(feedback_mod, "deliver", flaky)
+    monkeypatch.setattr(routes_mod, "_FEEDBACK_DELIVERY_RETRY_DELAYS", (0.05,))
+    monkeypatch.setattr(config, "FEEDBACK_FAST_WAIT_SECONDS", 0.05)
+    res = client.post(f"/api/jobs/{job_id}/feedback", params={"token": token},
+                      json={"category": "bug", "message": "Transient upstream error"})
+    assert res.status_code in (200, 202), res.text
+    if res.status_code == 202:
+        delivery_id = res.json()["id"]
+        result = None
+        deadline = time.time() + 3.0
+        while time.time() < deadline:
+            result = client.get(f"/api/jobs/{job_id}/feedback/{delivery_id}",
+                                params={"token": token})
+            assert result.status_code == 200
+            if result.json()["status"] != "sending":
+                break
+            time.sleep(0.01)
+        assert result is not None and result.json() == {"id": delivery_id, "status": "sent"}
+    assert len(calls) == 2
 
 
 def test_feedback_deliver_builds_anonymous_payload(monkeypatch):

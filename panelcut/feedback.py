@@ -14,8 +14,10 @@ we send a sanitised ``Referer`` built from the bare origin - never the
 browser's full URL, which could contain a job token.
 
 FormSubmit can take a minute or more to answer after queueing the email, so the
-route runs ``deliver`` in a background thread and lets the browser poll for the
-result instead of holding one long Cloud HTTP request open.
+route runs ``deliver`` in a background thread and returns 202 after a short
+wait; API callers can poll the delivery status instead of holding one long
+Cloud HTTP request open.  The default UI confirms immediately and lets the
+server thread own delivery.
 """
 
 from __future__ import annotations

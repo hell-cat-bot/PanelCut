@@ -2647,6 +2647,50 @@ function sendFeedbackDirectInBackground(fb) {
   attempt(0);
 }
 
+function sendFeedbackViaServerInBackground(fb) {
+  // Default FormSubmit endpoint: hand the note to our server, which owns the
+  // slow (~90 s) FormSubmit call in a background thread.  The browser request
+  // is tiny, same-origin and keepalive, so it reaches the server even if the
+  // tab closes right after Send.  The UI confirms immediately.
+  const endpoint = withToken(jobUrl('/feedback'));
+  const body = JSON.stringify({ category: fb.category, message: fb.message });
+  let networkAttempts = 0;
+  const fallbackDirect = () => sendFeedbackDirectInBackground(fb);
+  const attempt = () => {
+    networkAttempts += 1;
+    fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+      body,
+      cache: 'no-store',
+      keepalive: true,
+    }).then(async (res) => {
+      if (res.ok) {
+        if (isDevMode()) console.info('[PanelCut] feedback relayed to server', res.status);
+        return;
+      }
+      let raw = '';
+      let code = '';
+      try {
+        raw = await res.text();
+        const data = raw ? JSON.parse(raw) : null;
+        code = data && data.error && data.error.code ? String(data.error.code) : '';
+      } catch (_e) { /* ignore */ }
+      console.error('[PanelCut] server feedback relay failed', res.status, code || raw.slice(0, 300));
+      // Older backend without the async relay, or a synchronous delivery that
+      // failed immediately: fall back to posting straight to FormSubmit.
+      if (res.status === 405 || res.status >= 500 || (res.status === 404 && !code)) {
+        fallbackDirect();
+      }
+    }).catch((err) => {
+      console.error('[PanelCut] server feedback relay network error', err);
+      if (networkAttempts < 2) window.setTimeout(attempt, 2000);
+      else fallbackDirect();
+    });
+  };
+  attempt();
+}
+
 function openFeedback(opts = {}) {
   if (state.view !== 'review' || state.crop || state.feedback) return;
   if (state.cfg.feedbackEnabled === false) return;
@@ -2741,10 +2785,10 @@ async function submitFeedback() {
   try {
     const transport = state.cfg.feedbackTransport || 'browser';
     if (transport !== 'server') {
-      // Default FormSubmit endpoint: confirm instantly and deliver in the
-      // background.  FormSubmit's AJAX endpoint can take a minute or more to
-      // answer, so the user never waits on it.
-      sendFeedbackDirectInBackground(fbRef);
+      // Default FormSubmit endpoint: confirm instantly and hand the note to
+      // the server, which keeps delivering it in the background even if the
+      // tab closes right after Send.
+      sendFeedbackViaServerInBackground(fbRef);
       succeed();
       return;
     }
@@ -2767,7 +2811,7 @@ async function submitFeedback() {
     }
     const apiErr = data && typeof data === 'object' && data.error ? data.error : null;
     if (res.status === 202 && data && typeof data === 'object' && data.id) {
-      // FormSubmit is slow: the server kept the delivery running and we poll it.
+      // Slow custom webhook: the server kept the delivery running and we poll it.
       const out = await waitForFeedbackDelivery(data.id, fbRef);
       if (!isCurrent() || out.cancelled) return;
       if (out.ok) { succeed(); return; }
