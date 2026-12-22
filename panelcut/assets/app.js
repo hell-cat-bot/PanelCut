@@ -2549,10 +2549,11 @@ async function waitForFeedbackDelivery(deliveryId, fb) {
 }
 
 async function submitFeedbackDirect(fb) {
-  // Fallback for a backend that predates the async delivery route: FormSubmit's
-  // AJAX endpoint allows cross-origin posts, so the browser can wait on it
-  // directly (Cloud's proxy would cut a long server request short).  The
-  // payload is identical to feedback.build_payload(): no job, token or file data.
+  // Used for the default FormSubmit deployment: Community Cloud's outbound
+  // connection to FormSubmit is unreliable/slow, but FormSubmit's AJAX endpoint
+  // is CORS-enabled and accepts the browser's request directly.  Also covers a
+  // backend that predates the async delivery route.  The payload is identical
+  // to feedback.build_payload(): no job, token or file data.
   const cat = FEEDBACK_CATS.find((c) => c.key === fb.category) || FEEDBACK_CATS[FEEDBACK_CATS.length - 1];
   const label = cat.label;
   const version = (state.cfg && state.cfg.version) || '1.1.0';
@@ -2715,8 +2716,10 @@ async function submitFeedback() {
     updateFeedbackUI();
   }, 1000);
   try {
-    if (!state.cfg.feedbackAsync) {
-      // Older backend without the async feedback route: post from the browser.
+    const transport = state.cfg.feedbackTransport || (state.cfg.feedbackAsync ? 'server' : 'browser');
+    if (transport !== 'server') {
+      // Default FormSubmit endpoint: send from the browser (Cloud egress to
+      // FormSubmit is unreliable).  Custom webhooks use the async server route.
       const direct = await submitFeedbackDirect(fbRef);
       if (!isCurrent() || direct.cancelled) return;
       if (direct.ok) { succeed(); return; }

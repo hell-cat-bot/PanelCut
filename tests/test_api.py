@@ -729,6 +729,10 @@ def test_feedback_delivery_failure_and_disable(api, tmp_path: Path, monkeypatch)
     monkeypatch.delenv("PANELCUT_FEEDBACK_WEBHOOK", raising=False)
     assert config.public_config()["feedbackEnabled"] is True
     assert config.public_config()["feedbackAsync"] is True
+    assert config.public_config()["feedbackTransport"] == "browser"
+    monkeypatch.setenv("PANELCUT_FEEDBACK_WEBHOOK", "http://127.0.0.1:9/feedback")
+    assert config.public_config()["feedbackTransport"] == "server"
+    monkeypatch.delenv("PANELCUT_FEEDBACK_WEBHOOK", raising=False)
 
 
 def test_feedback_deliver_builds_anonymous_payload(monkeypatch):

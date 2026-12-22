@@ -106,6 +106,17 @@ def feedback_enabled() -> bool:
     return bool(get_feedback_webhook())
 
 
+def feedback_transport() -> str:
+    """Where the browser sends a note: direct for FormSubmit, server otherwise.
+
+    Community Cloud's outbound connection to FormSubmit can time out while the
+    browser's CORS-enabled request succeeds, so the default endpoint is posted
+    straight from the page.  Custom webhooks keep the validated, rate-limited
+    server route (and so do API clients).
+    """
+    return "browser" if get_feedback_webhook() == FEEDBACK_WEBHOOK_DEFAULT else "server"
+
+
 def dev_mode(hostname: str | None = None) -> bool:
     """True when developer-facing error details should be shown.
 
@@ -162,5 +173,6 @@ def public_config() -> dict:
         "feedbackEnabled": feedback_enabled(),
         "feedbackMaxChars": FEEDBACK_MAX_CHARS,
         "feedbackAsync": True,
+        "feedbackTransport": feedback_transport(),
         "devMode": dev_mode(),
     }
