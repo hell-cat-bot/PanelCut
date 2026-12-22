@@ -2507,7 +2507,9 @@ async function submitFeedbackToSilentForms(fb) {
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Accept': 'application/json' },
-      body: form.toString(),
+      // URLSearchParams (not a string) so the browser also sets
+      // Content-Type: application/x-www-form-urlencoded and skips preflight.
+      body: form,
       cache: 'no-store',
       keepalive: true,
       ...(controller ? { signal: controller.signal } : {}),
