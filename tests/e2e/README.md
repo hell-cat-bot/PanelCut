@@ -9,7 +9,7 @@ They need extra dev-only packages: `playwright` (with `playwright install chromi
 python tests/e2e/make_fixtures.py
 
 # 2. Run the app in another terminal, wired to the local mock feedback webhook
-#    so tests never send real mail through FormSubmit (port 8765):
+#    so tests never send real mail via SilentForms (port 8765):
 #    PowerShell:
 $env:PANELCUT_FEEDBACK_WEBHOOK = "http://127.0.0.1:8765/feedback"
 streamlit run streamlit_app.py
@@ -22,11 +22,11 @@ python tests/e2e/perf_chapter.py  # 30-page ETA/memory measurement
 
 `e2e_flow.py` starts `mock_feedback_server.py` in-process on `127.0.0.1:8765` (or you can
 run it standalone: `python tests/e2e/mock_feedback_server.py`). The mock accepts
-`POST /feedback`, replies like FormSubmit (`{"success":"true"}`) and records the JSON
+`POST /feedback`, replies like a JSON webhook (`{"success":"true"}`) and records the JSON
 payloads + request headers so the test can assert exactly what would be emailed
-(category, message, app/version/timestamp, `Origin`/bare-origin `Referer`, no job
-id/token or other identifiers). A message starting with `[reject]` gets FormSubmit's
-rejection shape (`HTTP 200 {"success":"false","message":"..."}`); `e2e_flow.py` uses it
+(category, message, app/version/timestamp, no job id/token or other identifiers).
+A message starting with `[reject]` gets a rejection shape
+(`HTTP 200 {"success":"false","message":"..."}`); `e2e_flow.py` uses it
 to check the dev-mode error detail in the UI and the console log. If the test server was
 not started with `PANELCUT_FEEDBACK_WEBHOOK=http://127.0.0.1:8765/feedback`,
 `e2e_flow.py` prints a warning and skips the feedback submit checks (a probe request

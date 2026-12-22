@@ -1,6 +1,6 @@
 """Local mock of the PanelCut feedback webhook for browser QA (dev-only).
 
-The real app forwards feedback to FormSubmit, which emails the maker.  Browser
+The real app sends feedback to SilentForms, which emails the maker.  Browser
 tests must never send real mail, so start the test Streamlit server with:
 
     PANELCUT_FEEDBACK_WEBHOOK=http://127.0.0.1:8765/feedback
@@ -10,9 +10,9 @@ Then either start this mock standalone::
     python tests/e2e/mock_feedback_server.py [port]
 
 or let ``e2e_flow.py`` start it in-process via ``start_mock_feedback_server()``.
-The mock accepts ``POST /feedback``, replies like FormSubmit
+The mock accepts ``POST /feedback``, replies like a JSON webhook
 (``{"success": "true"}``) and records every JSON payload it receives. A message
-that starts with ``[reject]`` gets FormSubmit's rejection shape instead
+that starts with ``[reject]`` gets a rejection shape instead
 (HTTP 200 with ``{"success": "false", "message": "..."}``) so tests can check
 how the app surfaces upstream failures.
 """
@@ -66,10 +66,10 @@ def make_handler(store: MockFeedbackStore, log_path: Path | None = None):
                     except OSError:
                         pass
             if rejected:
-                # Mirrors FormSubmit's 200 + {"success":"false"} rejection shape.
+                # Mirrors a webhook's 200 + {"success":"false"} rejection shape.
                 body = json.dumps({
                     "success": "false",
-                    "message": "Simulated FormSubmit rejection: this form needs activation.",
+                    "message": "Simulated webhook rejection: this form is paused.",
                 }).encode("utf-8")
             else:
                 body = json.dumps({"success": "true", "message": "Feedback received"}).encode("utf-8")

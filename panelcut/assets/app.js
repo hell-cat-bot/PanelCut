@@ -2410,7 +2410,7 @@ function feedbackHTML() {
   }
   const cats = FEEDBACK_CATS.map((c) => `<button type="button" class="cl-feedback-cat" data-action="feedback-category" data-cat="${c.key}" aria-pressed="${fb.category === c.key}" data-testid="feedback-cat-${c.key}">${esc(c.label)}</button>`).join('');
   const err = fb.error ? `<div class="cl-feedback-error" role="alert" data-testid="feedback-error"><span>${esc(fb.error)}</span>${fb.errorDetail ? `<code class="cl-feedback-error-detail" data-testid="feedback-error-detail">${esc(fb.errorDetail)}</code>` : ''}${fb.message.trim() ? `<a href="${esc(feedbackMailto(fb.message, fb.category))}">Email it instead: ${CONTACT_EMAIL}</a>` : ''}</div>` : '';
-  const wait = `<p class="cl-feedback-wait" data-testid="feedback-wait" id="cl-feedback-wait" ${fb.sending ? '' : 'hidden'}>${icon('clock', 15)} <span>Sending your note… FormSubmit can take up to two minutes. Keep this tab open.</span></p>`;
+  const wait = `<p class="cl-feedback-wait" data-testid="feedback-wait" id="cl-feedback-wait" ${fb.sending ? '' : 'hidden'}>${icon('clock', 15)} <span>Sending your note…</span></p>`;
   const count = `${fb.message.length} / ${max}`;
   return `<div class="cl-modal-backdrop" id="cl-feedback-backdrop">
     <div class="cl-modal cl-feedback-modal" role="dialog" aria-modal="true" aria-labelledby="cl-feedback-title" data-testid="feedback-modal">
@@ -2434,7 +2434,7 @@ function feedbackHTML() {
           <textarea class="cl-feedback-text" id="cl-feedback-text" data-testid="feedback-text" maxlength="${max}" rows="5" placeholder="What would make PanelCut better for you?" aria-describedby="cl-feedback-count" ${fb.sending ? 'disabled' : ''}>${esc(fb.message)}</textarea>
           <div class="cl-feedback-text-foot"><span>Feature requests, workflow gripes, bugs: all welcome.</span><span id="cl-feedback-count" data-testid="feedback-count" aria-live="polite">${count}</span></div>
         </div>
-        <p class="cl-feedback-privacy">${icon('shield', 15)} <span>Anonymous. No name, email, or files are attached. Only your category, note and app version are sent to the maker’s inbox via FormSubmit.</span></p>
+        <p class="cl-feedback-privacy">${icon('shield', 15)} <span>Anonymous. No name, email, or files are attached. Only your category, note and app version are sent to the maker’s inbox via SilentForms.</span></p>
         <div class="cl-feedback-actions">
           <button type="button" class="cl-btn cl-btn-ghost" data-action="feedback-close" data-testid="feedback-dismiss" ${fb.sending ? 'disabled' : ''}>No thanks</button>
           <button type="button" class="cl-btn cl-btn-primary" data-action="feedback-submit" id="cl-feedback-submit" data-testid="feedback-submit" ${fb.sending || fb.message.trim().length < 4 ? 'disabled' : ''}>${icon('send', 16)} <span>${fb.sending ? 'Sending…' : 'Send feedback'}</span></button>
@@ -2471,113 +2471,43 @@ function updateFeedbackUI() {
   if (counter) counter.textContent = `${fb.message.length} / ${state.cfg.feedbackMaxChars || FEEDBACK_MAX}`;
   const submit = modal.querySelector('#cl-feedback-submit');
   if (submit) {
-    const secs = Math.max(0, fb.sendingElapsed || 0);
     submit.disabled = !!fb.sending || fb.message.trim().length < 4;
-    submit.innerHTML = `${icon('send', 16)} <span>${fb.sending ? (secs >= 1 ? `Sending… ${secs}s` : 'Sending…') : 'Send feedback'}</span>`;
+    submit.innerHTML = `${icon('send', 16)} <span>${fb.sending ? 'Sending…' : 'Send feedback'}</span>`;
   }
   const waitEl = modal.querySelector('#cl-feedback-wait');
   if (waitEl) waitEl.hidden = !fb.sending;
   modal.querySelectorAll('[data-action="feedback-close"]').forEach((b) => { b.disabled = !!fb.sending; });
 }
 
-function feedbackDelay(ms) {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
-async function waitForFeedbackDelivery(deliveryId, fb) {
-  const started = fb.sentStartedAt || Date.now();
-  const deadline = started + 180000;
-  let badPolls = 0;
-  const lostMsg = 'Couldn’t check whether the feedback was sent. Email ayandeep76@gmail.com directly to be sure.';
-  while (Date.now() < deadline) {
-    if (state.feedback !== fb || fb.done) return { cancelled: true };
-    fb.sendingElapsed = Math.max(0, Math.round((Date.now() - started) / 1000));
-    updateFeedbackUI();
-    let res = null;
-    let data = null;
-    try {
-      res = await fetch(withToken(jobUrl(`/feedback/${encodeURIComponent(deliveryId)}`)), {
-        headers: { 'Accept': 'application/json' },
-        cache: 'no-store',
-      });
-      const rawText = await res.text();
-      if (rawText) {
-        try { data = JSON.parse(rawText); } catch (_e) { data = null; }
-      }
-    } catch (err) {
-      badPolls += 1;
-      if (badPolls >= 5) {
-        console.error('[PanelCut] feedback status network error', err);
-        return { ok: false, error: { message: lostMsg, detail: isDevMode() ? String((err && err.message) || err) : '' } };
-      }
-      await feedbackDelay(1200);
-      continue;
-    }
-    if (!res.ok) {
-      const apiErr = data && typeof data === 'object' && data.error ? data.error : null;
-      if (res.status === 404 || res.status === 401 || res.status === 403) {
-        console.error('[PanelCut] feedback status failed', res.status, apiErr || data);
-        return { ok: false, error: {
-          message: (apiErr && apiErr.message) || 'That feedback request expired. Send it again or email ayandeep76@gmail.com.',
-          detail: (apiErr && apiErr.detail) || '',
-        } };
-      }
-      badPolls += 1;
-      if (badPolls >= 5) {
-        console.error('[PanelCut] feedback status failed', res.status, apiErr || data);
-        return { ok: false, error: { message: lostMsg, detail: (apiErr && apiErr.detail) || '' } };
-      }
-      await feedbackDelay(1200);
-      continue;
-    }
-    badPolls = 0;
-    if (data && data.status === 'sent') return { ok: true };
-    if (data && data.status === 'failed') {
-      const apiErr = data.error && typeof data.error === 'object' ? data.error : {};
-      console.error('[PanelCut] feedback delivery failed', data);
-      return { ok: false, error: {
-        message: apiErr.message || 'Couldn’t send that just now. Email ayandeep76@gmail.com directly and it won’t get lost.',
-        detail: apiErr.detail || '',
-      } };
-    }
-    await feedbackDelay(1000);
-  }
-  return { ok: false, error: {
-    message: 'The feedback service took too long to respond. Email ayandeep76@gmail.com directly and it won’t get lost.',
-    detail: isDevMode() ? 'No confirmation within 180 seconds.' : '',
-  } };
-}
-
-async function submitFeedbackDirect(fb) {
-  // Default FormSubmit deployment: Community Cloud's outbound connection to
-  // FormSubmit fails/times out, so the browser posts the anonymous note straight
-  // to FormSubmit's CORS-enabled AJAX endpoint.  keepalive lets the browser's
-  // network stack keep sending the request even if the tab closes right after
-  // Send, and the page never waits on FormSubmit's slow response.  Also covers
-  // a backend that predates the async delivery route.  The payload is identical
-  // to feedback.build_payload(): no job, token or file data.
+async function submitFeedbackToSilentForms(fb) {
+  // Default deployment: SilentForms' CORS-enabled endpoint answers in about a
+  // second, so the UI waits for its real JSON confirmation.  The body is
+  // form-encoded (a CORS "simple" request) to skip the preflight round trip,
+  // and keepalive lets the request finish even if the tab closes right after
+  // Send.  Same anonymous fields as feedback.build_payload(): no job, token or
+  // file data.
   const cat = FEEDBACK_CATS.find((c) => c.key === fb.category) || FEEDBACK_CATS[FEEDBACK_CATS.length - 1];
   const label = cat.label;
-  const version = (state.cfg && state.cfg.version) || '1.1.0';
-  const submittedAt = `${new Date().toISOString().slice(0, 19)}+00:00`;
-  const payload = {
+  const endpoint = state.cfg.feedbackEndpoint || 'https://silentforms.com/api/submit';
+  const form = new URLSearchParams({
+    accessKey: state.cfg.feedbackKey || '',
+    subject: `PanelCut feedback - ${label}`,
+    from_name: 'PanelCut feedback',
     category: label,
     message: fb.message,
     app: 'PanelCut',
-    version,
-    submitted_at: submittedAt,
-    _subject: `PanelCut feedback - ${label}`,
-    _template: 'table',
-    _captcha: 'false',
-  };
+    version: (state.cfg && state.cfg.version) || '1.1.0',
+    submitted_at: `${new Date().toISOString().slice(0, 19)}+00:00`,
+    sf_extra: '',
+  });
   const failedMsg = 'Couldn’t send that just now. Email ayandeep76@gmail.com directly and it won’t get lost.';
   const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? window.setTimeout(() => controller.abort(), 180000) : null;
+  const timer = controller ? window.setTimeout(() => controller.abort(), 30000) : null;
   try {
-    const res = await fetch('https://formsubmit.co/ajax/ayandeep76@gmail.com', {
+    const res = await fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body: JSON.stringify(payload),
+      headers: { 'Accept': 'application/json' },
+      body: form.toString(),
       cache: 'no-store',
       keepalive: true,
       ...(controller ? { signal: controller.signal } : {}),
@@ -2588,29 +2518,29 @@ async function submitFeedbackDirect(fb) {
       try { data = JSON.parse(rawText); } catch (_e) { data = null; }
     }
     const snippet = String(rawText || '').replace(/\s+/g, ' ').trim();
-    if (!res.ok) {
-      console.error('[PanelCut] direct feedback submit failed', res.status, snippet.slice(0, 500));
-      return { ok: false, error: { message: failedMsg, detail: isDevMode() ? `HTTP ${res.status}${snippet ? ': ' + snippet.slice(0, 240) : ''}` : '' } };
-    }
     if (data && typeof data === 'object') {
-      const ok = data.success === undefined ? null : String(data.success).trim().toLowerCase();
-      if (ok === 'true') return { ok: true };
-      if (ok === 'false') {
+      const ok = data.status === 'success' || data.success === true || data.ok === true;
+      const bad = data.status === 'error' || String(data.success).toLowerCase() === 'false' || String(data.ok).toLowerCase() === 'false';
+      if (res.ok && ok) {
+        if (isDevMode()) console.info('[PanelCut] feedback delivered to SilentForms');
+        return { ok: true };
+      }
+      if (bad) {
         const reason = typeof data.message === 'string' ? data.message : '';
-        console.error('[PanelCut] direct feedback rejected', data);
+        console.error('[PanelCut] feedback rejected', res.status, data);
         return { ok: false, error: {
           message: failedMsg,
-          detail: isDevMode() ? `Feedback service rejected the note: ${reason || 'unknown reason'} | Response: ${snippet.slice(0, 240)}` : '',
+          detail: isDevMode() ? `Feedback service rejected the note: ${reason || 'unknown reason'} (HTTP ${res.status})` : '',
         } };
       }
     }
-    console.error('[PanelCut] direct feedback unexpected response', res.status, snippet.slice(0, 500));
+    console.error('[PanelCut] feedback submit failed', res.status, snippet.slice(0, 500));
     return { ok: false, error: {
       message: failedMsg,
-      detail: isDevMode() ? `Unexpected response: HTTP ${res.status}${snippet ? ': ' + snippet.slice(0, 160) : ''}` : '',
+      detail: isDevMode() ? `Unexpected response: HTTP ${res.status}${snippet ? ': ' + snippet.slice(0, 240) : ''}` : '',
     } };
   } catch (err) {
-    console.error('[PanelCut] direct feedback network error', err);
+    console.error('[PanelCut] feedback submit network error', err);
     const aborted = !!(err && (err.name === 'AbortError' || String(err).includes('AbortError')));
     return { ok: false, error: {
       message: aborted
@@ -2621,74 +2551,6 @@ async function submitFeedbackDirect(fb) {
   } finally {
     if (timer) window.clearTimeout(timer);
   }
-}
-
-function sendFeedbackDirectInBackground(fb) {
-  // The send button confirms immediately; FormSubmit's AJAX endpoint can take
-  // a minute or more to answer.  Keep trying quietly in the background.
-  const retryDelays = [0, 5000, 20000];
-  const attempt = (i) => {
-    const run = () => {
-      submitFeedbackDirect(fb).then((out) => {
-        if (out.ok) {
-          if (isDevMode()) console.info('[PanelCut] feedback delivered in background');
-          return;
-        }
-        if (i + 1 < retryDelays.length) {
-          attempt(i + 1);
-        } else {
-          console.error('[PanelCut] background feedback delivery failed after retries', out.error);
-        }
-      });
-    };
-    if (retryDelays[i] === 0) run();
-    else window.setTimeout(run, retryDelays[i]);
-  };
-  attempt(0);
-}
-
-function sendFeedbackViaServerInBackground(fb) {
-  // Default FormSubmit endpoint: hand the note to our server, which owns the
-  // slow (~90 s) FormSubmit call in a background thread.  The browser request
-  // is tiny, same-origin and keepalive, so it reaches the server even if the
-  // tab closes right after Send.  The UI confirms immediately.
-  const endpoint = withToken(jobUrl('/feedback'));
-  const body = JSON.stringify({ category: fb.category, message: fb.message });
-  let networkAttempts = 0;
-  const fallbackDirect = () => sendFeedbackDirectInBackground(fb);
-  const attempt = () => {
-    networkAttempts += 1;
-    fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
-      body,
-      cache: 'no-store',
-      keepalive: true,
-    }).then(async (res) => {
-      if (res.ok) {
-        if (isDevMode()) console.info('[PanelCut] feedback relayed to server', res.status);
-        return;
-      }
-      let raw = '';
-      let code = '';
-      try {
-        raw = await res.text();
-        const data = raw ? JSON.parse(raw) : null;
-        code = data && data.error && data.error.code ? String(data.error.code) : '';
-      } catch (_e) { /* ignore */ }
-      console.error('[PanelCut] server feedback relay failed', res.status, code || raw.slice(0, 300));
-      // Older backend without the async relay, or a synchronous delivery that
-      // failed immediately: fall back to posting straight to FormSubmit.
-      if (res.status === 405 || res.status >= 500 || (res.status === 404 && !code)) {
-        fallbackDirect();
-      }
-    }).catch((err) => {
-      console.error('[PanelCut] server feedback relay network error', err);
-      if (networkAttempts < 2) window.setTimeout(attempt, 2000);
-      else fallbackDirect();
-    });
-  };
-  attempt();
 }
 
 function openFeedback(opts = {}) {
@@ -2705,8 +2567,6 @@ function openFeedback(opts = {}) {
     category: 'feature',
     message: '',
     sending: false,
-    sendingElapsed: 0,
-    sentStartedAt: 0,
     error: '',
     errorDetail: '',
     done: false,
@@ -2756,8 +2616,6 @@ async function submitFeedback() {
     return;
   }
   fb.sending = true;
-  fb.sendingElapsed = 0;
-  fb.sentStartedAt = Date.now();
   fb.error = '';
   fb.errorDetail = '';
   updateFeedbackUI();
@@ -2766,7 +2624,6 @@ async function submitFeedback() {
   const fail = (message, detail) => {
     if (!isCurrent()) return;
     fbRef.sending = false;
-    fbRef.sendingElapsed = 0;
     fbRef.error = message;
     fbRef.errorDetail = detail || '';
     renderFeedbackModal('#cl-feedback-text');
@@ -2774,29 +2631,23 @@ async function submitFeedback() {
   const succeed = () => {
     if (!isCurrent()) return;
     fbRef.sending = false;
-    fbRef.sendingElapsed = 0;
     fbRef.done = true;
     fbRef.error = '';
     fbRef.errorDetail = '';
     renderFeedbackModal('[data-testid="feedback-done"]');
     announce('Feedback sent. Thank you.');
   };
-  let tick = null;
   try {
-    const transport = state.cfg.feedbackTransport || 'browser';
-    if (transport !== 'server') {
-      // Default FormSubmit endpoint: confirm instantly and hand the note to
-      // the server, which keeps delivering it in the background even if the
-      // tab closes right after Send.
-      sendFeedbackViaServerInBackground(fbRef);
-      succeed();
+    if ((state.cfg.feedbackTransport || 'browser') !== 'server') {
+      // Default SilentForms endpoint: the browser posts directly and waits
+      // about a second for the service's real confirmation.
+      const out = await submitFeedbackToSilentForms(fbRef);
+      if (!isCurrent()) return;
+      if (out.ok) succeed();
+      else fail(out.error.message, out.error.detail);
       return;
     }
-    tick = window.setInterval(() => {
-      if (!isCurrent()) return;
-      fbRef.sendingElapsed = Math.max(0, Math.round((Date.now() - fbRef.sentStartedAt) / 1000));
-      updateFeedbackUI();
-    }, 1000);
+    // Custom webhook: our API validates the note, forwards it and answers.
     const res = await fetch(withToken(jobUrl('/feedback')), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
@@ -2810,15 +2661,6 @@ async function submitFeedback() {
       try { data = JSON.parse(rawText); } catch (_e) { data = null; }
     }
     const apiErr = data && typeof data === 'object' && data.error ? data.error : null;
-    if (res.status === 202 && data && typeof data === 'object' && data.id) {
-      // Slow custom webhook: the server kept the delivery running and we poll it.
-      const out = await waitForFeedbackDelivery(data.id, fbRef);
-      if (!isCurrent() || out.cancelled) return;
-      if (out.ok) { succeed(); return; }
-      const err = out.error || {};
-      fail(err.message || 'Couldn’t send that just now. Email ayandeep76@gmail.com directly and it won’t get lost.', err.detail || '');
-      return;
-    }
     if (res.status === 404) {
       console.error('[PanelCut] feedback submit failed (session expired)', 404, apiErr || rawText.slice(0, 500));
       fail((apiErr && apiErr.message) || 'This session expired.', apiErr && apiErr.detail);
@@ -2840,8 +2682,6 @@ async function submitFeedback() {
     console.error('[PanelCut] feedback submit network error', err);
     const detail = isDevMode() ? String((err && err.message) || err) : '';
     fail('Couldn’t reach the server. Check your connection, or email it instead.', detail);
-  } finally {
-    if (tick) window.clearInterval(tick);
   }
 }
 

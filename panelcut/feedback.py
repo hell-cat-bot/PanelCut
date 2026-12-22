@@ -1,23 +1,14 @@
 """Anonymous feedback forwarding for PanelCut.
 
 Nothing is stored on the server.  A validated feedback payload is POSTed as
-JSON to the configured webhook (default: FormSubmit's AJAX endpoint, which
-emails it to the maker's inbox).  Only the category, message, app name,
-version and timestamp are sent - no job ID, file names, client ID or user
-identifier.
+JSON to the configured provider (default: SilentForms' submit endpoint, which
+emails it to the maker's inbox and answers in about a second).  Only the
+category, message, app name, version and timestamp are sent - no job ID, file
+names, client ID or user identifier.
 
-FormSubmit's AJAX endpoint refuses requests that carry no web-server origin
-(it replies ``{"success":"false","message":"Make sure you open this page
-through a web server..."}`` and never sends the activation email).  Callers
-therefore pass the browser's ``Origin`` header (or the app's own base URL) and
-we send a sanitised ``Referer`` built from the bare origin - never the
-browser's full URL, which could contain a job token.
-
-FormSubmit can take a minute or more to answer after queueing the email, so the
-route runs ``deliver`` in a background thread and returns 202 after a short
-wait; API callers can poll the delivery status instead of holding one long
-Cloud HTTP request open.  The default UI confirms immediately and lets the
-server thread own delivery.
+SilentForms' default endpoint needs the access key (a public routing key, safe
+in HTML) plus the anonymous fields.  Custom JSON webhooks configured through
+``PANELCUT_FEEDBACK_WEBHOOK`` receive the same fields without the key.
 """
 
 from __future__ import annotations
@@ -71,22 +62,6 @@ class FeedbackDeliveryError(Exception):
         return " | ".join(bits)[:600]
 
 
-def normalise_origin(value: str | None) -> str | None:
-    """Return a bare ``scheme://host[:port]`` origin, or None if unusable."""
-    if value is None:
-        return None
-    raw = str(value).strip()
-    if not raw or any(ch.isspace() or ord(ch) < 32 for ch in raw):
-        return None
-    try:
-        parsed = urlparse(raw)
-    except ValueError:
-        return None
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc or not parsed.hostname:
-        return None
-    return f"{parsed.scheme.lower()}://{parsed.netloc}"
-
-
 def _snippet(raw: bytes, limit: int = SNIPPET_CHARS) -> str:
     text = raw.decode("utf-8", "replace").strip()
     text = re.sub(r"\s+", " ", text)
@@ -118,25 +93,31 @@ def _json_message(parsed: Any) -> str:
     return ""
 
 
-def build_payload(payload: dict[str, Any]) -> dict[str, Any]:
-    """Build the anonymous JSON body sent to the webhook."""
+def build_payload(payload: dict[str, Any], *, access_key: str = "") -> dict[str, Any]:
+    """Build the anonymous body sent to the feedback endpoint.
+
+    ``access_key`` is included only for the default SilentForms endpoint (the
+    browser sends the same fields, form-encoded, in ``submitFeedbackToSilentForms``).
+    """
     category = str(payload.get("category", "other"))
     label = CATEGORY_LABELS.get(category, "Other")
-    return {
+    body: dict[str, Any] = {
         "category": label,
         "message": str(payload.get("message", "")),
         "app": "PanelCut",
         "version": config.VERSION,
         "submitted_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        # FormSubmit understands these optional control fields; other JSON
-        # webhooks simply ignore them.
-        "_subject": f"PanelCut feedback - {label}",
-        "_template": "table",
-        "_captcha": "false",
+        "subject": f"PanelCut feedback - {label}",
+        "from_name": "PanelCut feedback",
     }
+    if access_key:
+        body["accessKey"] = access_key
+        # SilentForms honeypot: real visitors leave it blank.
+        body["sf_extra"] = ""
+    return body
 
 
-def deliver(payload: dict[str, Any], *, origin: str | None = None) -> None:
+def deliver(payload: dict[str, Any]) -> None:
     """Forward one validated feedback payload ({category, message}).
 
     Raises ``FeedbackDeliveryError`` with the upstream status/body/reason on
@@ -154,17 +135,14 @@ def deliver(payload: dict[str, Any], *, origin: str | None = None) -> None:
         raise FeedbackDeliveryError(
             f"Feedback webhook must be an http(s) URL (got {scheme or 'none'}).", kind="config")
 
-    body = build_payload(payload)
+    access_key = config.get_feedback_access_key() if webhook == config.FEEDBACK_WEBHOOK_DEFAULT else ""
+    body = build_payload(payload, access_key=access_key)
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
         "User-Agent": f"PanelCut/{config.VERSION} (feedback)",
     }
-    safe_origin = normalise_origin(origin)
-    if safe_origin:
-        headers["Origin"] = safe_origin
-        headers["Referer"] = safe_origin + "/"
     req = urllib.request.Request(webhook, data=data, method="POST", headers=headers)
 
     try:
@@ -210,7 +188,8 @@ def deliver(payload: dict[str, Any], *, origin: str | None = None) -> None:
         )
     if isinstance(parsed, dict):
         success = parsed.get("success")
-        if success is not None and str(success).strip().lower() in ("false", "0", "no"):
+        status_field = str(parsed.get("status", "")).strip().lower()
+        if str(success).strip().lower() in ("false", "0", "no") or status_field == "error":
             reason = _json_message(parsed) or "The feedback service rejected the message."
             raise FeedbackDeliveryError(
                 f"Feedback service rejected the note: {reason}", kind="rejected",

@@ -574,7 +574,7 @@ def main():
             print("feedback error main:", err_main)
             print("feedback error detail:", err_detail)
             assert "ayandeep76@gmail.com" in err_box.inner_text()
-            assert "Simulated FormSubmit rejection" in err_detail and "needs activation" in err_detail, err_detail
+            assert "Simulated webhook rejection" in err_detail and "form is paused" in err_detail, err_detail
             assert any("[PanelCut] feedback submit failed" in line for line in logs), logs[-6:]
             page.wait_for_timeout(300)
             shot(page, "feedback_error_1440")
@@ -601,10 +601,10 @@ def main():
             found = hit["payload"]
             print("mock inbox payload:", found)
             assert found["category"] == "Feature idea" and found["app"] == "PanelCut" and found["version"] and found["submitted_at"], found
+            assert found["subject"] == "PanelCut feedback - Feature idea" and found["from_name"] == "PanelCut feedback", found
+            assert "accessKey" not in found and "sf_extra" not in found, found
             mock_headers = {k.lower(): v for k, v in hit["headers"].items()}
-            print("mock inbox Origin/Referer:", mock_headers.get("origin"), "|", mock_headers.get("referer"))
-            assert mock_headers.get("origin") == "http://localhost:8501", mock_headers.get("origin")
-            assert mock_headers.get("referer") == "http://localhost:8501/", mock_headers.get("referer")
+            assert "origin" not in mock_headers and "referer" not in mock_headers, mock_headers
             blob = json.dumps(found).lower()
             for leak in (job_id.lower(), token.lower(), "@gmail.com", "filename", "panel_id"):
                 assert leak not in blob, (leak, found)

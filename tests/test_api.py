@@ -579,8 +579,8 @@ def test_feedback_api_validation_forwarding_and_rate_limit(api, tmp_path: Path, 
 
     calls = []
 
-    def fake_deliver(payload, *, origin=None):
-        calls.append({"payload": dict(payload), "origin": origin})
+    def fake_deliver(payload):
+        calls.append(dict(payload))
 
     monkeypatch.setattr(feedback_mod, "deliver", fake_deliver)
 
@@ -598,85 +598,28 @@ def test_feedback_api_validation_forwarding_and_rate_limit(api, tmp_path: Path, 
     assert calls == []
 
     # valid submission is forwarded with only category + cleaned message (no job
-    # identity); the bare page origin is passed on, never the token-bearing URL.
+    # identity, token or URL)
     res = client.post(
         f"/api/jobs/{job_id}/feedback", params={"token": token},
-        headers={"Origin": "https://panelcut.example",
-                 "Referer": f"https://panelcut.example/?job=abc&token={token}"},
+        headers={"Referer": f"https://panelcut.example/?job=abc&token={token}"},
         json={"category": "feature", "message": "  Batch uploads please!\r\n\r\n\r\n\r\nThanks  "},
     )
     assert res.status_code == 200 and res.json() == {"ok": True}
-    assert calls == [{"payload": {"category": "feature", "message": "Batch uploads please!\n\n\nThanks"},
-                      "origin": "https://panelcut.example"}]
+    assert calls == [{"category": "feature", "message": "Batch uploads please!\n\n\nThanks"}]
     assert token not in str(calls[0]) and "job=abc" not in str(calls[0])
 
-    # callers without an Origin header (e.g. curl) fall back to the app's own base URL
-    res = client.post(f"/api/jobs/{job_id}/feedback", params={"token": token},
-                      json={"category": "improve", "message": "No origin header here"})
-    assert res.status_code == 200
-    assert calls[-1]["origin"] == "http://testserver"
-
-    # rate limit: 3 per job per window (2 sends above + this one succeed, the next is 429)
+    # the same works without any browser headers (e.g. curl / API clients)
     res = client.post(f"/api/jobs/{job_id}/feedback", params={"token": token},
                       json={"category": "improve", "message": "Another note"})
     assert res.status_code == 200
     res = client.post(f"/api/jobs/{job_id}/feedback", params={"token": token},
+                      json={"category": "improve", "message": "Another note"})
+    assert res.status_code == 200
+
+    # rate limit: 3 per job per window (3 sends above succeed, the next is 429)
+    res = client.post(f"/api/jobs/{job_id}/feedback", params={"token": token},
                       json={"category": "improve", "message": "One too many"})
     assert res.status_code == 429 and res.json()["error"]["code"] == "feedback_rate_limited"
-
-
-def test_feedback_slow_delivery_returns_202_and_polls(api, tmp_path: Path, monkeypatch):
-    import threading
-
-    client, _manager = api
-    job_id, token, _snap = _completed_classic_job(client, tmp_path, "fb-client-slow")
-    import panelcut.feedback as feedback_mod
-
-    release = threading.Event()
-    started = threading.Event()
-    calls = []
-
-    def slow_deliver(payload, *, origin=None):
-        calls.append({"payload": dict(payload), "origin": origin})
-        started.set()
-        if not release.wait(5):
-            raise feedback_mod.FeedbackDeliveryError(
-                "Feedback request timed out after 150 seconds.", kind="network")
-
-    monkeypatch.setattr(feedback_mod, "deliver", slow_deliver)
-    monkeypatch.setattr(config, "FEEDBACK_FAST_WAIT_SECONDS", 0.05)
-    try:
-        res = client.post(f"/api/jobs/{job_id}/feedback", params={"token": token},
-                          json={"category": "bug", "message": "Slow but sure"})
-        assert res.status_code == 202, res.text
-        body = res.json()
-        assert body["ok"] is True and body["status"] == "sending" and body["id"]
-        delivery_id = body["id"]
-        assert started.wait(2)
-
-        # status polling requires the job token; unknown deliveries are 404
-        assert client.get(f"/api/jobs/{job_id}/feedback/{delivery_id}").status_code == 401
-        assert client.get(f"/api/jobs/{job_id}/feedback/{delivery_id}",
-                          params={"token": "wrong-token"}).status_code == 404
-        assert client.get(f"/api/jobs/{job_id}/feedback/not-a-delivery",
-                          params={"token": token}).status_code == 404
-        pending = client.get(f"/api/jobs/{job_id}/feedback/{delivery_id}", params={"token": token})
-        assert pending.status_code == 200 and pending.json() == {"id": delivery_id, "status": "sending"}
-
-        release.set()
-        result = None
-        deadline = time.time() + 3.0
-        while time.time() < deadline:
-            result = client.get(f"/api/jobs/{job_id}/feedback/{delivery_id}", params={"token": token})
-            assert result.status_code == 200
-            if result.json()["status"] != "sending":
-                break
-            time.sleep(0.01)
-        assert result is not None and result.json() == {"id": delivery_id, "status": "sent"}
-        assert calls == [{"payload": {"category": "bug", "message": "Slow but sure"},
-                          "origin": "http://testserver"}]
-    finally:
-        release.set()
 
 
 def test_feedback_delivery_failure_and_disable(api, tmp_path: Path, monkeypatch):
@@ -686,13 +629,13 @@ def test_feedback_delivery_failure_and_disable(api, tmp_path: Path, monkeypatch)
 
     captured = {}
 
-    def boom(payload, *, origin=None):
-        captured["origin"] = origin
+    def boom(payload):
+        captured["payload"] = dict(payload)
         raise feedback_mod.FeedbackDeliveryError(
-            "Feedback service rejected the note: This form needs Activation.",
-            kind="rejected", status=200,
-            response_body='{"success":"false","message":"This form needs Activation."}',
-            content_type="text/html; charset=UTF-8",
+            "Feedback service returned HTTP 403: Invalid or inactive access key.",
+            kind="http", status=403,
+            response_body='{"status":"error","success":false,"message":"Invalid or inactive access key."}',
+            content_type="application/json",
         )
 
     monkeypatch.setattr(feedback_mod, "deliver", boom)
@@ -703,7 +646,7 @@ def test_feedback_delivery_failure_and_disable(api, tmp_path: Path, monkeypatch)
     assert res.status_code == 502 and res.json()["error"]["code"] == "feedback_failed"
     assert "ayandeep76@gmail.com" in res.json()["error"]["message"]
     assert "detail" not in res.json()["error"]
-    assert captured["origin"] == "http://testserver"
+    assert captured["payload"] == {"category": "bug", "message": "The crop button froze"}
 
     # development mode (PANELCUT_DEBUG=1): the actual failure reason is returned for the UI
     monkeypatch.setenv("PANELCUT_DEBUG", "1")
@@ -712,7 +655,7 @@ def test_feedback_delivery_failure_and_disable(api, tmp_path: Path, monkeypatch)
     assert res.status_code == 502
     err = res.json()["error"]
     assert err["code"] == "feedback_failed" and "ayandeep76@gmail.com" in err["message"]
-    assert "needs Activation" in err["detail"] and "success" in err["detail"], err
+    assert "Invalid or inactive access key" in err["detail"] and "Response:" in err["detail"], err
 
     # local hosts are development mode by default; deployed hosts are not
     monkeypatch.delenv("PANELCUT_DEBUG", raising=False)
@@ -727,52 +670,23 @@ def test_feedback_delivery_failure_and_disable(api, tmp_path: Path, monkeypatch)
     assert config.feedback_enabled() is False
     assert config.public_config()["feedbackEnabled"] is False
     monkeypatch.delenv("PANELCUT_FEEDBACK_WEBHOOK", raising=False)
-    assert config.public_config()["feedbackEnabled"] is True
-    assert config.public_config()["feedbackAsync"] is True
-    assert config.public_config()["feedbackTransport"] == "relay"
+
+    # default: browser posts straight to SilentForms with its public key
+    cfg = config.public_config()
+    assert cfg["feedbackEnabled"] is True
+    assert cfg["feedbackTransport"] == "browser"
+    assert cfg["feedbackEndpoint"] == config.FEEDBACK_WEBHOOK_DEFAULT
+    assert cfg["feedbackKey"] == config.FEEDBACK_SILENTFORMS_KEY_DEFAULT
+    assert "feedbackAsync" not in cfg
+    # custom webhook: UI goes through our API route; endpoint/key stay private
     monkeypatch.setenv("PANELCUT_FEEDBACK_WEBHOOK", "http://127.0.0.1:9/feedback")
-    assert config.public_config()["feedbackTransport"] == "server"
-    monkeypatch.setenv("PANELCUT_FEEDBACK_TRANSPORT", "relay")
-    assert config.public_config()["feedbackTransport"] == "relay"
-    monkeypatch.setenv("PANELCUT_FEEDBACK_TRANSPORT", "server")
-    assert config.public_config()["feedbackTransport"] == "server"
-    monkeypatch.delenv("PANELCUT_FEEDBACK_TRANSPORT", raising=False)
+    cfg = config.public_config()
+    assert cfg["feedbackTransport"] == "server"
+    assert cfg["feedbackEndpoint"] == "" and cfg["feedbackKey"] == ""
+    monkeypatch.setenv("PANELCUT_SILENTFORMS_KEY", "rotated-key")
+    assert config.get_feedback_access_key() == "rotated-key"
+    monkeypatch.delenv("PANELCUT_SILENTFORMS_KEY", raising=False)
     monkeypatch.delenv("PANELCUT_FEEDBACK_WEBHOOK", raising=False)
-
-
-def test_feedback_retries_transient_delivery_failure(api, tmp_path: Path, monkeypatch):
-    client, _manager = api
-    job_id, token, _snap = _completed_classic_job(client, tmp_path, "fb-client-retry")
-    import panelcut.feedback as feedback_mod
-    import panelcut.routes as routes_mod
-
-    calls = []
-
-    def flaky(payload, *, origin=None):
-        calls.append(dict(payload))
-        if len(calls) == 1:
-            raise feedback_mod.FeedbackDeliveryError(
-                "Feedback service returned HTTP 500", kind="http", status=500)
-
-    monkeypatch.setattr(feedback_mod, "deliver", flaky)
-    monkeypatch.setattr(routes_mod, "_FEEDBACK_DELIVERY_RETRY_DELAYS", (0.05,))
-    monkeypatch.setattr(config, "FEEDBACK_FAST_WAIT_SECONDS", 0.05)
-    res = client.post(f"/api/jobs/{job_id}/feedback", params={"token": token},
-                      json={"category": "bug", "message": "Transient upstream error"})
-    assert res.status_code in (200, 202), res.text
-    if res.status_code == 202:
-        delivery_id = res.json()["id"]
-        result = None
-        deadline = time.time() + 3.0
-        while time.time() < deadline:
-            result = client.get(f"/api/jobs/{job_id}/feedback/{delivery_id}",
-                                params={"token": token})
-            assert result.status_code == 200
-            if result.json()["status"] != "sending":
-                break
-            time.sleep(0.01)
-        assert result is not None and result.json() == {"id": delivery_id, "status": "sent"}
-    assert len(calls) == 2
 
 
 def test_feedback_deliver_builds_anonymous_payload(monkeypatch):
@@ -786,9 +700,9 @@ def test_feedback_deliver_builds_anonymous_payload(monkeypatch):
 
     class _Resp:
         status = 200
-        headers = {"Content-Type": "text/html; charset=UTF-8"}
+        headers = {"Content-Type": "application/json"}
 
-        def __init__(self, body=b'{"success":"true","message":"ok"}'):
+        def __init__(self, body=b'{"status":"success","success":true,"ok":true,"message":"Form submitted successfully."}'):
             self._body = body
 
         def read(self, n=-1):
@@ -807,11 +721,9 @@ def test_feedback_deliver_builds_anonymous_payload(monkeypatch):
         return _Resp()
 
     monkeypatch.delenv("PANELCUT_FEEDBACK_WEBHOOK", raising=False)
+    monkeypatch.delenv("PANELCUT_SILENTFORMS_KEY", raising=False)
     monkeypatch.setattr(feedback_mod.urllib.request, "urlopen", fake_urlopen)
-    feedback_mod.deliver(
-        {"category": "feature", "message": "Bulk upload would save me hours"},
-        origin="https://panelcut.example/?job=1&token=SECRET",
-    )
+    feedback_mod.deliver({"category": "feature", "message": "Bulk upload would save me hours"})
     assert captured["url"] == config.FEEDBACK_WEBHOOK_DEFAULT
     body = captured["body"]
     # required fields: category, message, app name, version, timestamp
@@ -819,34 +731,44 @@ def test_feedback_deliver_builds_anonymous_payload(monkeypatch):
     assert body["app"] == "PanelCut" and body["version"] == config.VERSION
     assert body["submitted_at"].endswith("+00:00")
     assert _dt.fromisoformat(body["submitted_at"]).tzinfo is not None
-    assert body["_subject"] == "PanelCut feedback - Feature idea"
-    assert not any(k.lower() in ("job", "job_id", "token", "email", "client_id") for k in body)
+    # SilentForms routing: public access key, subject, sender name, blank honeypot
+    assert body["accessKey"] == config.FEEDBACK_SILENTFORMS_KEY_DEFAULT
+    assert body["subject"] == "PanelCut feedback - Feature idea"
+    assert body["from_name"] == "PanelCut feedback"
+    assert body["sf_extra"] == ""
+    assert not any(k.lower() in ("job", "job_id", "token", "email", "client_id", "origin") for k in body)
     assert "SECRET" not in _json.dumps(body)
-    # FormSubmit rejects requests without a web-server origin; only the bare origin
-    # is forwarded as Referer (never the path/query with a job token).
     headers = captured["headers"]
-    assert headers["origin"] == "https://panelcut.example"
-    assert headers["referer"] == "https://panelcut.example/"
-    assert "SECRET" not in _json.dumps(headers)
     assert headers["content-type"] == "application/json" and headers["accept"] == "application/json"
-    assert feedback_mod.normalise_origin("http://localhost:8501") == "http://localhost:8501"
-    assert feedback_mod.normalise_origin("https://panelcut.streamlit.app/x/?token=t") == "https://panelcut.streamlit.app"
-    assert feedback_mod.normalise_origin("javascript:alert(1)") is None
-    assert feedback_mod.normalise_origin("https://x.test/\r\nX-Evil: 1") is None
-    assert feedback_mod.normalise_origin("not a url") is None
-    assert feedback_mod.normalise_origin(None) is None
+    assert "origin" not in headers and "referer" not in headers
 
-    # FormSubmit's {"success":"false"} rejection surfaces its actual message
+    # a rotated key (env override) is used for the default endpoint
+    monkeypatch.setenv("PANELCUT_SILENTFORMS_KEY", "rotated-key")
+    feedback_mod.deliver({"category": "other", "message": "Key check"})
+    assert captured["body"]["accessKey"] == "rotated-key"
+    monkeypatch.delenv("PANELCUT_SILENTFORMS_KEY", raising=False)
+
+    # custom webhooks never receive the SilentForms access key
+    monkeypatch.setenv("PANELCUT_FEEDBACK_WEBHOOK", "https://hooks.example/feedback")
+    feedback_mod.deliver({"category": "bug", "message": "Custom hook note"})
+    assert captured["url"] == "https://hooks.example/feedback"
+    assert "accessKey" not in captured["body"] and "sf_extra" not in captured["body"]
+    assert captured["body"]["category"] == "Something broke"
+    assert captured["body"]["subject"] == "PanelCut feedback - Something broke"
+    monkeypatch.delenv("PANELCUT_FEEDBACK_WEBHOOK", raising=False)
+
+    # an error JSON body (even with HTTP 200) surfaces the provider's message
     monkeypatch.setattr(
         feedback_mod.urllib.request, "urlopen",
-        lambda req, timeout=10: _Resp(b'{"success":"false","message":"This form needs Activation."}'))
+        lambda req, timeout=10: _Resp(
+            b'{"status":"error","success":false,"ok":false,"message":"Invalid or inactive access key."}'))
     with pytest.raises(feedback_mod.FeedbackDeliveryError) as ei:
         feedback_mod.deliver({"category": "bug", "message": "Something broke here"})
     assert ei.value.kind == "rejected" and ei.value.status == 200
-    assert "needs Activation" in ei.value.message
+    assert "Invalid or inactive access key" in ei.value.message
     assert "Response:" in ei.value.detail()
 
-    # a 2xx HTML page (e.g. Cloudflare challenge) is an error, never silently accepted
+    # a 2xx HTML page (e.g. a challenge page) is an error, never silently accepted
     monkeypatch.setattr(
         feedback_mod.urllib.request, "urlopen",
         lambda req, timeout=10: _Resp(b"<html><body>Just a moment...</body></html>"))
@@ -857,13 +779,13 @@ def test_feedback_deliver_builds_anonymous_payload(monkeypatch):
     def http_error(req, timeout=10):
         raise _urlerr.HTTPError(
             req.full_url, 403, "Forbidden", {"Content-Type": "application/json"},
-            io.BytesIO(b'{"success":"false","message":"Domain not allowed"}'))
+            io.BytesIO(b'{"status":"error","success":false,"message":"Invalid or inactive access key."}'))
 
     monkeypatch.setattr(feedback_mod.urllib.request, "urlopen", http_error)
     with pytest.raises(feedback_mod.FeedbackDeliveryError) as ei:
         feedback_mod.deliver({"category": "bug", "message": "Something broke here"})
     assert ei.value.kind == "http" and ei.value.status == 403
-    assert "Domain not allowed" in ei.value.message
+    assert "Invalid or inactive access key" in ei.value.message
 
     # network failures surface the real reason
     def net_error(req, timeout=10):

@@ -73,22 +73,21 @@ SPEED_BLEND_MIN_MP = 6.0            # own-job measurements start mattering here
 SPEED_EMA_ALPHA = 0.30
 
 # ---- Feedback (anonymous, forwarded to the maker's inbox) ------------------
-# Default delivery: FormSubmit's AJAX endpoint emails each submission to the
-# maker's inbox (activate the address once via the confirmation email it sends
-# on the first submission).  Override with PANELCUT_FEEDBACK_WEBHOOK to use a
-# Formspree/FormSubmit/Zapier-style JSON webhook, or set it to "off" to disable
-# the feedback prompt.  Nothing is stored on the server.
-FEEDBACK_WEBHOOK_DEFAULT = "https://formsubmit.co/ajax/ayandeep76@gmail.com"
+# Default delivery: SilentForms (https://silentforms.com) emails each submission
+# to the maker's inbox and answers in about a second.  The access key only
+# routes submissions to that inbox - it is not a secret and is meant to sit in
+# public HTML, so the UI posts to SilentForms directly.  Override with
+# PANELCUT_FEEDBACK_WEBHOOK to use a Formspree/Zapier-style JSON webhook (the
+# UI then sends through our API route), PANELCUT_SILENTFORMS_KEY to rotate the
+# key, or set the webhook to "off" to disable the feedback prompt.  Nothing is
+# stored on the server.
+FEEDBACK_WEBHOOK_DEFAULT = "https://silentforms.com/api/submit"
+FEEDBACK_SILENTFORMS_KEY_DEFAULT = "8d0dcbd1775f7042901fa9d39ec40af400fba04c30dd9727b64f3a4db7dd0cc7"
 FEEDBACK_MAX_CHARS = 1200
 FEEDBACK_RATE_LIMIT = 3                 # submissions ...
 FEEDBACK_RATE_WINDOW_SECONDS = 600      # ... per job per 10 minutes
 FEEDBACK_CATEGORIES = ("feature", "improve", "bug", "other")
-# FormSubmit can take 60-100 s to answer after sending the mail.  The route
-# waits this long synchronously (fast local webhooks still feel instant), then
-# returns 202 and the browser polls for delivery status while the request keeps
-# running in a background thread.
-FEEDBACK_FAST_WAIT_SECONDS = 2.0
-FEEDBACK_DELIVERY_TIMEOUT_SECONDS = 150.0
+FEEDBACK_DELIVERY_TIMEOUT_SECONDS = 30.0
 
 
 def get_feedback_webhook() -> str:
@@ -102,25 +101,25 @@ def get_feedback_webhook() -> str:
     return val
 
 
+def get_feedback_access_key() -> str:
+    """SilentForms access key for the default feedback endpoint."""
+    raw = os.environ.get("PANELCUT_SILENTFORMS_KEY")
+    return raw.strip() if raw and raw.strip() else FEEDBACK_SILENTFORMS_KEY_DEFAULT
+
+
 def feedback_enabled() -> bool:
     return bool(get_feedback_webhook())
 
 
 def feedback_transport() -> str:
-    """How the UI handles the default FormSubmit endpoint vs custom webhooks.
+    """How the UI delivers feedback.
 
-    ``"relay"`` is the default endpoint: the UI confirms instantly and hands the
-    note to the server route, whose background thread delivers it to FormSubmit
-    (so closing the tab cannot cancel delivery).  ``"server"`` is a custom
-    webhook: the UI waits for the server's validation/delivery result.
-
-    ``PANELCUT_FEEDBACK_TRANSPORT`` can force either mode (used by tests and
-    custom deployments).
+    ``"browser"`` (default SilentForms endpoint): the UI posts straight to
+    SilentForms, which answers in about a second with a JSON confirmation.
+    ``"server"`` (custom PANELCUT_FEEDBACK_WEBHOOK): the UI posts to our API
+    route, which forwards the note and returns the outcome.
     """
-    override = (os.environ.get("PANELCUT_FEEDBACK_TRANSPORT") or "").strip().lower()
-    if override in ("relay", "server"):
-        return override
-    return "relay" if get_feedback_webhook() == FEEDBACK_WEBHOOK_DEFAULT else "server"
+    return "browser" if get_feedback_webhook() == FEEDBACK_WEBHOOK_DEFAULT else "server"
 
 
 def dev_mode(hostname: str | None = None) -> bool:
@@ -178,7 +177,14 @@ def public_config() -> dict:
         "ttlMinutes": JOB_IDLE_TTL_SECONDS // 60,
         "feedbackEnabled": feedback_enabled(),
         "feedbackMaxChars": FEEDBACK_MAX_CHARS,
-        "feedbackAsync": True,
         "feedbackTransport": feedback_transport(),
+        # Default SilentForms endpoint + public routing key (used for the
+        # browser-direct send); empty for custom webhooks, which go via /api.
+        "feedbackEndpoint": (
+            get_feedback_webhook() if feedback_transport() == "browser" else ""
+        ),
+        "feedbackKey": (
+            get_feedback_access_key() if feedback_transport() == "browser" else ""
+        ),
         "devMode": dev_mode(),
     }
