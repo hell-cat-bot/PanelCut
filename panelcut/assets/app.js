@@ -2716,7 +2716,7 @@ async function submitFeedback() {
     updateFeedbackUI();
   }, 1000);
   try {
-    const transport = state.cfg.feedbackTransport || (state.cfg.feedbackAsync ? 'server' : 'browser');
+    const transport = state.cfg.feedbackTransport || 'browser';
     if (transport !== 'server') {
       // Default FormSubmit endpoint: send from the browser (Cloud egress to
       // FormSubmit is unreliable).  Custom webhooks use the async server route.
