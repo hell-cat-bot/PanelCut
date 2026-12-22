@@ -2550,10 +2550,12 @@ async function waitForFeedbackDelivery(deliveryId, fb) {
 
 async function submitFeedbackDirect(fb) {
   // Default FormSubmit deployment: Community Cloud's outbound connection to
-  // FormSubmit is unreliable, so the browser posts the anonymous note straight
-  // to FormSubmit's CORS-enabled AJAX endpoint.  Also covers a backend that
-  // predates the async delivery route.  The payload is identical to
-  // feedback.build_payload(): no job, token or file data.
+  // FormSubmit fails/times out, so the browser posts the anonymous note straight
+  // to FormSubmit's CORS-enabled AJAX endpoint.  keepalive lets the browser's
+  // network stack keep sending the request even if the tab closes right after
+  // Send, and the page never waits on FormSubmit's slow response.  Also covers
+  // a backend that predates the async delivery route.  The payload is identical
+  // to feedback.build_payload(): no job, token or file data.
   const cat = FEEDBACK_CATS.find((c) => c.key === fb.category) || FEEDBACK_CATS[FEEDBACK_CATS.length - 1];
   const label = cat.label;
   const version = (state.cfg && state.cfg.version) || '1.1.0';
