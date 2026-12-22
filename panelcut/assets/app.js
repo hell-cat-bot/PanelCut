@@ -2549,11 +2549,11 @@ async function waitForFeedbackDelivery(deliveryId, fb) {
 }
 
 async function submitFeedbackDirect(fb) {
-  // Used for the default FormSubmit deployment: Community Cloud's outbound
-  // connection to FormSubmit is unreliable/slow, but FormSubmit's AJAX endpoint
-  // is CORS-enabled and accepts the browser's request directly.  Also covers a
-  // backend that predates the async delivery route.  The payload is identical
-  // to feedback.build_payload(): no job, token or file data.
+  // Default FormSubmit deployment: Community Cloud's outbound connection to
+  // FormSubmit is unreliable, so the browser posts the anonymous note straight
+  // to FormSubmit's CORS-enabled AJAX endpoint.  Also covers a backend that
+  // predates the async delivery route.  The payload is identical to
+  // feedback.build_payload(): no job, token or file data.
   const cat = FEEDBACK_CATS.find((c) => c.key === fb.category) || FEEDBACK_CATS[FEEDBACK_CATS.length - 1];
   const label = cat.label;
   const version = (state.cfg && state.cfg.version) || '1.1.0';
@@ -2577,6 +2577,7 @@ async function submitFeedbackDirect(fb) {
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
       body: JSON.stringify(payload),
       cache: 'no-store',
+      keepalive: true,
       ...(controller ? { signal: controller.signal } : {}),
     });
     const rawText = await res.text();
@@ -2618,6 +2619,30 @@ async function submitFeedbackDirect(fb) {
   } finally {
     if (timer) window.clearTimeout(timer);
   }
+}
+
+function sendFeedbackDirectInBackground(fb) {
+  // The send button confirms immediately; FormSubmit's AJAX endpoint can take
+  // a minute or more to answer.  Keep trying quietly in the background.
+  const retryDelays = [0, 5000, 20000];
+  const attempt = (i) => {
+    const run = () => {
+      submitFeedbackDirect(fb).then((out) => {
+        if (out.ok) {
+          if (isDevMode()) console.info('[PanelCut] feedback delivered in background');
+          return;
+        }
+        if (i + 1 < retryDelays.length) {
+          attempt(i + 1);
+        } else {
+          console.error('[PanelCut] background feedback delivery failed after retries', out.error);
+        }
+      });
+    };
+    if (retryDelays[i] === 0) run();
+    else window.setTimeout(run, retryDelays[i]);
+  };
+  attempt(0);
 }
 
 function openFeedback(opts = {}) {
@@ -2710,23 +2735,22 @@ async function submitFeedback() {
     renderFeedbackModal('[data-testid="feedback-done"]');
     announce('Feedback sent. Thank you.');
   };
-  const tick = window.setInterval(() => {
-    if (!isCurrent()) return;
-    fbRef.sendingElapsed = Math.max(0, Math.round((Date.now() - fbRef.sentStartedAt) / 1000));
-    updateFeedbackUI();
-  }, 1000);
+  let tick = null;
   try {
     const transport = state.cfg.feedbackTransport || 'browser';
     if (transport !== 'server') {
-      // Default FormSubmit endpoint: send from the browser (Cloud egress to
-      // FormSubmit is unreliable).  Custom webhooks use the async server route.
-      const direct = await submitFeedbackDirect(fbRef);
-      if (!isCurrent() || direct.cancelled) return;
-      if (direct.ok) { succeed(); return; }
-      const derr = direct.error || {};
-      fail(derr.message || 'Couldn’t send that just now. Email ayandeep76@gmail.com directly and it won’t get lost.', derr.detail || '');
+      // Default FormSubmit endpoint: confirm instantly and deliver in the
+      // background.  FormSubmit's AJAX endpoint can take a minute or more to
+      // answer, so the user never waits on it.
+      sendFeedbackDirectInBackground(fbRef);
+      succeed();
       return;
     }
+    tick = window.setInterval(() => {
+      if (!isCurrent()) return;
+      fbRef.sendingElapsed = Math.max(0, Math.round((Date.now() - fbRef.sentStartedAt) / 1000));
+      updateFeedbackUI();
+    }, 1000);
     const res = await fetch(withToken(jobUrl('/feedback')), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
@@ -2771,7 +2795,7 @@ async function submitFeedback() {
     const detail = isDevMode() ? String((err && err.message) || err) : '';
     fail('Couldn’t reach the server. Check your connection, or email it instead.', detail);
   } finally {
-    window.clearInterval(tick);
+    if (tick) window.clearInterval(tick);
   }
 }
 
