@@ -6,7 +6,7 @@ Upload a chapter, let PanelCut find and trim every panel, review the cuts, and d
 
 ## What is PanelCut?
 
-PanelCut is a free, browser-based panel extractor for manga, manhwa, and webtoon chapters. Upload a PDF (up to 40 pages) or up to 10 page images, and it splits the chapter into individual panels in reading order — trimming each to its artwork, removing speech bubbles and text boxes, and stitching scenes that continue across a page break. Review the cuts, then download a ZIP of full-quality JPEGs plus `manifest.json`.
+PanelCut is a free, browser-based panel extractor for manga, manhwa, and webtoon chapters. Upload a PDF (up to 40 pages) or up to 10 page images, and it splits the chapter into individual panels in reading order — trimming each to its artwork, removing speech bubbles and text boxes, and stitching scenes that continue across a page break. Review the cuts, then download a ZIP of full-quality JPEGs plus `manifest.json`. You can try it for free here: [https://panelcut.streamlit.app/](https://panelcut.streamlit.app/)
 
 It uses classical computer vision (OpenCV), not AI or OCR: nothing is redrawn, upscaled, or generated, so every panel keeps the source artwork's native resolution.
 
