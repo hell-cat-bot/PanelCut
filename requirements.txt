@@ -7,3 +7,11 @@ Pillow>=10.0
 # PanelCut web app (Streamlit Community Cloud entrypoint: streamlit_app.py)
 streamlit==1.66.1
 python-multipart>=0.0.9
+
+# Analytics
+posthog>=8,<9
+python-dotenv>=1.0.0
+opentelemetry-api>=1.46,<2
+opentelemetry-sdk>=1.46,<2
+opentelemetry-exporter-otlp-proto-http>=1.46,<2
+opentelemetry-instrumentation-logging>=0.67b2

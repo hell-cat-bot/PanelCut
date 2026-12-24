@@ -2087,6 +2087,7 @@ async function copyEmail() {
       ta.remove();
     } catch (_e) { ok = false; }
   }
+  analyticsTrack('contact_email_copied', { success: !!ok });
   if (ok) showToast(`Email address copied: ${CONTACT_EMAIL}`, { type: 'success' });
   else showToast(`Couldn’t copy automatically. The address is ${CONTACT_EMAIL}`, { type: 'error', duration: 7000 });
 }
@@ -2543,6 +2544,7 @@ async function duplicatePanel(id) {
     if (Array.isArray(data.panels)) state.panels = data.panels;
     if (data.stats) state.stats = Object.assign({}, state.stats, data.stats);
     if (typeof data.rev === 'number') state.jobRev = data.rev;
+    analyticsTrack('panel_duplicated', { panel_id: id, kept_total: keptPanels().length });
     renderFeed({ preserveScroll: true });
     updateReviewChrome();
     const newId = data.new_panel_id;
@@ -2610,6 +2612,7 @@ async function restoreAll() {
     if (Array.isArray(data.panels)) state.panels = data.panels;
     if (data.stats) state.stats = Object.assign({}, state.stats, data.stats);
     if (typeof data.rev === 'number') state.jobRev = data.rev;
+    analyticsTrack('all_panels_restored', { kept_total: keptPanels().length });
     state.pending.delete('restore-all');
     state.filter = 'kept';
     renderFeed({ preserveScroll: false });
@@ -3524,6 +3527,12 @@ function onRootClick(e) {
     if (state.crop) closeCrop();
     else if (state.feedback) closeFeedback();
     return;
+  }
+  // Contact links have no data-action; record the click and let the browser open the mail app.
+  const mailLink = e.target && e.target.closest ? e.target.closest('a[href^="mailto:"]') : null;
+  if (mailLink) {
+    const location = mailLink.closest('.cl-bulk') ? 'bulk_section' : mailLink.closest('.cl-footer') ? 'footer' : 'feedback_dialog';
+    analyticsTrack('contact_email_clicked', { location });
   }
   const target = e.target && e.target.closest ? e.target.closest('[data-action]') : null;
   if (!target) return;

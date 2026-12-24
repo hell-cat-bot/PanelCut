@@ -32,7 +32,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-from . import analytics, config, media
+from . import analytics, config, media, posthog_logs
 from .errors import (
     ApiError,
     BusyError,
@@ -561,6 +561,9 @@ class JobManager:
             session_id=job.analytics_session_id,
             internal=job.internal,
         )
+        posthog_logs.job_log(
+            logging.INFO, "panelcut job queued", job, queue_position=queue_position
+        )
         return job
 
     def health(self) -> dict[str, Any]:
@@ -627,6 +630,9 @@ class JobManager:
                 },
                 session_id=cancelled_job.analytics_session_id,
                 internal=cancelled_job.internal,
+            )
+            posthog_logs.job_log(
+                logging.INFO, "panelcut job cancelled", cancelled_job, stage="queued"
             )
         return snap
 
@@ -975,8 +981,14 @@ class JobManager:
                     "The server ran out of memory on this chapter. Try fewer pages or smaller images.",
                     "out_of_memory",
                 )
-            except Exception:
+            except Exception as exc:
                 logger.exception("job %s failed", job.id)
+                analytics.capture_exception(
+                    exc,
+                    job.client_id,
+                    session_id=job.analytics_session_id,
+                    internal=job.internal,
+                )
                 self._finish_failed(
                     job,
                     "Extraction failed unexpectedly. Re-export the file and try again. If it keeps failing, the file may be malformed.",
@@ -1158,6 +1170,13 @@ class JobManager:
             completed_client = job.client_id
             completed_session = job.analytics_session_id
             completed_internal = job.internal
+        posthog_logs.job_log(
+            logging.INFO,
+            "panelcut job completed",
+            job,
+            panels_total=completed_props["panels_total"],
+            processing_seconds=round(completed_props["processing_seconds"], 3),
+        )
         analytics.capture(
             "job_completed",
             completed_client,
@@ -1190,6 +1209,13 @@ class JobManager:
             failed_internal = job.internal
             self.cv.notify_all()
         shutil.rmtree(job_dir, ignore_errors=True)
+        posthog_logs.job_log(
+            logging.WARNING,
+            "panelcut job failed",
+            job,
+            error_code=code,
+            processing_seconds=round(failed_props["processing_seconds"], 3),
+        )
         analytics.capture(
             "job_failed",
             failed_client,
@@ -1220,6 +1246,9 @@ class JobManager:
             cancelled_internal = job.internal
             self.cv.notify_all()
         shutil.rmtree(job_dir, ignore_errors=True)
+        posthog_logs.job_log(
+            logging.INFO, "panelcut job cancelled", job, stage="processing"
+        )
         analytics.capture(
             "job_cancelled",
             cancelled_client,

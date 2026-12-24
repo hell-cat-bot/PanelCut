@@ -9,6 +9,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+from posthog.integrations.asgi import PosthogASGIMiddleware
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.formparsers import MultiPartException
@@ -16,7 +17,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
-from . import config, feedback
+from . import analytics, config, feedback
 from .errors import ApiError, ValidationError
 from .jobs import Job, JobManager, get_manager
 from .uploads import UploadSession, parse_meta_json
@@ -515,4 +516,9 @@ async def api_exception_handler(request: Request, exc: Exception) -> Response:
 def build_middleware() -> list[Any]:
     from starlette.middleware import Middleware
 
-    return [Middleware(ApiGuardMiddleware, max_request_bytes=config.MAX_REQUEST_BYTES)]
+    middleware = [Middleware(ApiGuardMiddleware, max_request_bytes=config.MAX_REQUEST_BYTES)]
+    client = analytics.get_client()
+    if client is not None:
+        # Outermost, so it sees every exception that escapes a request.
+        middleware.insert(0, Middleware(PosthogASGIMiddleware, client=client))
+    return middleware

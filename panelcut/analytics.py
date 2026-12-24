@@ -46,6 +46,8 @@ import urllib.request
 from datetime import datetime, timezone
 from typing import Any
 
+from posthog import Posthog
+
 from . import config
 
 logger = logging.getLogger("panelcut.analytics")
@@ -128,6 +130,102 @@ def public_config() -> dict[str, Any]:
         "key": key if enabled else "",
         "host": posthog_host(),
     }
+
+
+# ---- PostHog Python SDK client ---------------------------------------------
+_client: Posthog | None = None
+_client_ready = False
+_client_lock = threading.Lock()
+
+
+def _scrub_exception(event: dict[str, Any]) -> dict[str, Any]:
+    """Keep exception types and stack frames; drop text that can identify users.
+
+    Messages can quote uploaded filenames and paths, and the ASGI middleware
+    tags the caller's IP address and request URL.
+    """
+    if event.get("event") != "$exception":
+        return event
+    properties = event.get("properties") or {}
+    for key in ("$ip", "$current_url", "$request_path", "$user_agent", "$raw_user_agent"):
+        properties.pop(key, None)
+    for item in properties.get("$exception_list") or []:
+        item["value"] = "[redacted]"
+    return event
+
+
+def _build_client() -> Posthog | None:
+    if _env_flag("PANELCUT_ANALYTICS_DISABLED", False):
+        return None
+    key = posthog_key()
+    if not key:
+        env = os.environ.get("ENV", os.environ.get("PYTHON_ENV", "development"))
+        if env.lower() != "production":
+            logger.warning(
+                "PANELCUT_POSTHOG_KEY variable required by PostHog is missing or "
+                "un-configured, this causes events to be silently missed. This error "
+                "stops appearing once PANELCUT_POSTHOG_KEY is configured"
+            )
+        return None
+    try:
+        return Posthog(
+            key,
+            host=posthog_host(),
+            enable_exception_autocapture=True,
+            before_send=_scrub_exception,
+            timeout=HTTP_TIMEOUT_SECONDS,
+            max_retries=1,
+            super_properties={
+                "$process_person_profile": False,
+                "app_version": config.VERSION,
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 - analytics must never break the app
+        logger.warning("PostHog client setup failed (%s)", type(exc).__name__)
+        return None
+
+
+def get_client() -> Posthog | None:
+    """Return the process-wide SDK client, or None when analytics is off."""
+    global _client, _client_ready
+    with _client_lock:
+        if not _client_ready:
+            _client = _build_client()
+            _client_ready = True
+        return _client
+
+
+def capture_exception(
+    exc: BaseException,
+    distinct_id: str | None,
+    *,
+    session_id: str | None = None,
+    internal: bool = False,
+) -> None:
+    """Report an error the app caught itself.  Never raises."""
+    client = get_client()
+    if client is None or internal or distinct_id in _ignored_client_ids():
+        return
+    client.capture_exception(
+        exc,
+        distinct_id=distinct_id or None,
+        properties={"$session_id": session_id} if session_id else None,
+    )
+
+
+def _shutdown_client() -> None:
+    global _client, _client_ready
+    with _client_lock:
+        client, _client, _client_ready = _client, None, False
+    if client is None:
+        return
+    try:
+        # The SDK's shutdown has no timeout of its own, so bound the wait here.
+        closer = threading.Thread(target=client.shutdown, daemon=True)
+        closer.start()
+        closer.join(timeout=HTTP_TIMEOUT_SECONDS)
+    except Exception as exc:  # noqa: BLE001 - analytics must never break the app
+        logger.debug("PostHog client shutdown failed (%s)", type(exc).__name__)
 
 
 def _ignored_client_ids() -> set[str]:
@@ -279,6 +377,7 @@ def flush(timeout: float = 3.0) -> None:
 def shutdown(timeout: float = 2.5) -> None:
     """Stop the worker after giving queued events a chance to flush."""
     global _worker
+    _shutdown_client()
     with _lock:
         worker = _worker
         if worker is None:

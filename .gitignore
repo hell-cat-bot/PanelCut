@@ -12,3 +12,4 @@ tests/e2e/_qa/
 #docs 
 docs/
 handoff.md
+.env
