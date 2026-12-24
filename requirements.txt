@@ -7,3 +7,10 @@ Pillow>=10.0
 # PanelCut web app (Streamlit Community Cloud entrypoint: streamlit_app.py)
 streamlit==1.66.1
 python-multipart>=0.0.9
+
+# Analytics
+posthog>=8,<9
+python-dotenv>=1.0.0
+# 1.46 removed the LoggingHandler that panelcut/posthog_logs.py uses
+opentelemetry-sdk>=1.45,<1.46
+opentelemetry-exporter-otlp-proto-http>=1.45,<1.46

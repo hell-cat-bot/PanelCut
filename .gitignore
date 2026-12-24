@@ -8,7 +8,9 @@ output/
 .agents/
 tests/e2e/_qa/
 .streamlit/secrets.toml
+.env
 
 #docs 
 docs/
 handoff.md
+.env

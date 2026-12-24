@@ -33,6 +33,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from . import config, media
+from .analytics import capture, get_posthog
 from .errors import (
     ApiError,
     BusyError,
@@ -42,6 +43,7 @@ from .errors import (
     PanelNotFound,
     ValidationError,
 )
+from .posthog_logs import posthog_logger
 from .validation import StagedUpload
 from .uploads import UploadStore
 
@@ -532,8 +534,23 @@ class JobManager:
             )
             self.jobs[job_id] = job
             self.queue.append(job_id)
+            queue_position = len(self.queue)
             self.cv.notify_all()
-            return job
+        posthog_logger.info("extraction job queued", extra={
+            "job_id": job.id,
+            "input_kind": job.kind,
+            "page_count": job.page_count,
+            "queue_position": queue_position,
+        })
+        capture("extraction_job_submitted", job.client_id, {
+            "input_kind": job.kind,
+            "page_count": job.page_count,
+            "total_bytes": job.total_bytes,
+            "total_pixels": job.total_pixels,
+            "queue_position": queue_position,
+            **job.options_dict,
+        })
+        return job
 
     def health(self) -> dict[str, Any]:
         with self.cv:
@@ -582,6 +599,12 @@ class JobManager:
             snap = self._snapshot_locked(job, include_panels=False, now=now)
         if cleanup_dir is not None:
             shutil.rmtree(cleanup_dir, ignore_errors=True)
+            # Processing jobs are captured by the worker once they actually stop.
+            capture("extraction_job_cancelled", job.client_id, {
+                "cancelled_while": "queued",
+                "input_kind": job.kind,
+                "page_count": job.page_count,
+            })
         return snap
 
     def preview_file(self, job_id: str, token: str | None, panel_id: Any,
@@ -673,6 +696,14 @@ class JobManager:
             except Exception:
                 logger.warning("preview regeneration failed for job %s panel %s", job_id_local, pid, exc_info=True)
 
+        if changed:
+            capture("panel_edited", job.client_id, {
+                "rotation_changed": new_rot != old_rot,
+                "crop_changed": new_crop != old_crop,
+                "deleted_changed": del_changed,
+                "is_deleted": new_deleted,
+            })
+
         with self.cv:
             job = self._auth_locked(job_id, token)
             job.last_access = _now()
@@ -736,6 +767,7 @@ class JobManager:
             job.panels.insert(job.panels.index(src) + 1, new_panel)
             job.rev += 1
             job.updated_at = now
+            capture("panel_duplicated", job.client_id, {"panel_count": len(job.panels)})
             return {
                 "panels": [p.to_dict() for p in job.panels],
                 "new_panel_id": new_panel.id,
@@ -803,6 +835,7 @@ class JobManager:
             if changed:
                 job.rev += 1
                 job.updated_at = now
+                capture("panels_restored", job.client_id, {"restored_count": changed})
             return {
                 "panels": [p.to_dict() for p in job.panels],
                 "rev": job.rev,
@@ -876,6 +909,7 @@ class JobManager:
                         raise EmptyExportError()
                     target = job.dir / "export" / f"panelcut_{job.id}_r{rev}.zip"
                     if job.zip_rev == rev and target.exists() and target.stat().st_size > 0:
+                        self._capture_export(job, panels)
                         return target, filename
                     manifest = self._zip_manifest_locked(job, panels)
                 media.build_zip(target, job_dir, panels, manifest)
@@ -892,9 +926,28 @@ class JobManager:
                                     old.unlink()
                                 except OSError:
                                     pass
+                        self._capture_export(job, panels)
                         return target, filename
                 # Revision changed while building: rebuild for the latest state.
+            self._capture_export(job, panels)
             return target, filename
+
+    @staticmethod
+    def _capture_export(job: Job, panels: list[dict[str, Any]]) -> None:
+        kept = [p for p in panels if not p["deleted"]]
+        capture("panels_exported", job.client_id, {
+            "input_kind": job.kind,
+            "page_count": job.page_count,
+            "panels_exported": len(kept),
+            "panels_edited": sum(1 for p in kept if p["edited"]),
+            "panels_deleted": len(panels) - len(kept),
+        })
+
+    def client_id_for(self, job_id: str) -> str | None:
+        """Browser client id of a job, for analytics only (no token check)."""
+        with self.cv:
+            job = self.jobs.get(str(job_id))
+            return job.client_id if job else None
 
     # ------------------------------------------------------------------ worker
     def _worker_loop(self) -> None:
@@ -929,8 +982,11 @@ class JobManager:
                     "The server ran out of memory on this chapter. Try fewer pages or smaller images.",
                     "out_of_memory",
                 )
-            except Exception:
+            except Exception as exc:
                 logger.exception("job %s failed", job.id)
+                client = get_posthog()
+                if client:
+                    client.capture_exception(exc)
                 self._finish_failed(
                     job,
                     "Extraction failed unexpectedly. Re-export the file and try again. If it keeps failing, the file may be malformed.",
@@ -1094,6 +1150,21 @@ class JobManager:
                 self.completed_jobs_seen += 1
             self._evict_completed_locked(now)
             self.cv.notify_all()
+        posthog_logger.info("extraction job completed", extra={
+            "job_id": job.id,
+            "panels_total": stats_static["panels_total"],
+            "duration_seconds": round(job.total_duration, 2),
+        })
+        capture("extraction_job_completed", job.client_id, {
+            "input_kind": job.kind,
+            "page_count": job.page_count,
+            "panels_total": stats_static["panels_total"],
+            "dropped_total": stats_static["dropped_total"],
+            "merged_scenes": stats_static["merged_scenes"],
+            "extraction_seconds": round(job.extraction_seconds, 2),
+            "duration_seconds": round(job.total_duration, 2),
+            **job.options_dict,
+        })
 
     def _finish_failed(self, job: Job, message: str, code: str) -> None:
         now = _now()
@@ -1109,6 +1180,17 @@ class JobManager:
             job_dir = job.dir
             self.cv.notify_all()
         shutil.rmtree(job_dir, ignore_errors=True)
+        posthog_logger.warning("extraction job failed", extra={
+            "job_id": job.id,
+            "error_code": code,
+            "pages_done": job.pages_done,
+        })
+        capture("extraction_job_failed", job.client_id, {
+            "error_code": code,
+            "input_kind": job.kind,
+            "page_count": job.page_count,
+            "pages_done": job.pages_done,
+        })
 
     def _finish_cancelled(self, job: Job) -> None:
         now = _now()
@@ -1122,6 +1204,11 @@ class JobManager:
             job_dir = job.dir
             self.cv.notify_all()
         shutil.rmtree(job_dir, ignore_errors=True)
+        capture("extraction_job_cancelled", job.client_id, {
+            "cancelled_while": "processing",
+            "input_kind": job.kind,
+            "page_count": job.page_count,
+        })
 
     def _evict_completed_locked(self, now: float) -> None:
         completed = [j for j in self.jobs.values() if j.state in TERMINAL_STATES and j.id != self.active_id]

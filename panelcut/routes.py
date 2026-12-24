@@ -17,8 +17,9 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Route
 
 from . import config, feedback
+from .analytics import capture
 from .errors import ApiError, ValidationError
-from .jobs import Job, JobManager, get_manager
+from .jobs import Job, JobManager, _normalize_client_id, get_manager
 from .uploads import UploadSession, parse_meta_json
 from .validation import stage_upload
 
@@ -71,8 +72,17 @@ def _finalize_upload_session(mgr: JobManager, session: UploadSession) -> dict[st
     return _created_snapshot(mgr, job)
 
 
-def _bad_upload_response(exc: Exception) -> JSONResponse:
+def _capture_upload_rejected(error_code: str, client_id: Any) -> None:
+    capture(
+        "upload_rejected",
+        _normalize_client_id(client_id) if client_id else None,
+        {"error_code": error_code},
+    )
+
+
+def _bad_upload_response(exc: Exception, client_id: Any = None) -> JSONResponse:
     logger.info("upload rejected a malformed multipart body: %s", exc)
+    _capture_upload_rejected("bad_upload", client_id)
     return _error_response(ValidationError(
         "That upload couldn’t be read. Pick your files again and retry.",
         code="bad_upload",
@@ -127,6 +137,7 @@ def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list
         if "multipart/form-data" not in ctype:
             return _error_response(ValidationError(
                 "Upload files as multipart/form-data.", code="bad_content_type"))
+        client_id = None
         try:
             async with request.form(max_files=config.MAX_IMAGES + 2, max_fields=24) as form:
                 files = form.getlist("files")
@@ -137,8 +148,9 @@ def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list
         except (MultiPartException, HTTPException) as exc:
             if isinstance(exc, HTTPException) and exc.status_code not in (400, 413, 422):
                 raise
-            return _bad_upload_response(exc)
+            return _bad_upload_response(exc, client_id)
         except ApiError as exc:
+            _capture_upload_rejected(exc.code, client_id)
             return _error_response(exc)
         except Exception:
             logger.exception("create_job failed")
@@ -162,9 +174,12 @@ def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list
         if "multipart/form-data" not in ctype:
             return _error_response(ValidationError(
                 "Upload files as multipart/form-data.", code="bad_content_type"))
+        client_id = None
         try:
             async with request.form(max_files=1, max_fields=4) as form:
                 meta = parse_meta_json(form.get("meta"))
+                if isinstance(meta, dict) and isinstance(meta.get("client_id"), str):
+                    client_id = meta["client_id"]
                 data = await _form_chunk(form)
             result, ready = await run_in_threadpool(mgr.uploads.create, meta, data)
             if ready is None:
@@ -175,8 +190,9 @@ def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list
         except (MultiPartException, HTTPException) as exc:
             if isinstance(exc, HTTPException) and exc.status_code not in (400, 413, 422):
                 raise
-            return _bad_upload_response(exc)
+            return _bad_upload_response(exc, client_id)
         except ApiError as exc:
+            _capture_upload_rejected(exc.code, client_id)
             return _error_response(exc)
         except Exception:
             logger.exception("create_upload failed")
@@ -189,6 +205,7 @@ def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list
         if "multipart/form-data" not in ctype:
             return _error_response(ValidationError(
                 "Upload files as multipart/form-data.", code="bad_content_type"))
+        client_id = None
         try:
             token = _require_token(request)
             async with request.form(max_files=1, max_fields=8) as form:
@@ -206,13 +223,15 @@ def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list
                 file_index, chunk_index, data)
             if ready is None:
                 return _json(result, status_code=200)
+            client_id = ready.client_id
             snap = await run_in_threadpool(_finalize_upload_session, mgr, ready)
             return _json(snap, status_code=201)
         except (MultiPartException, HTTPException) as exc:
             if isinstance(exc, HTTPException) and exc.status_code not in (400, 413, 422):
                 raise
-            return _bad_upload_response(exc)
+            return _bad_upload_response(exc, client_id)
         except ApiError as exc:
+            _capture_upload_rejected(exc.code, client_id)
             return _error_response(exc)
         except Exception:
             logger.exception("append_upload failed")
@@ -357,7 +376,15 @@ def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list
                     "feedback delivery failed (category=%s, kind=%s, status=%s): %s",
                     note.get("category", "other"), exc.kind, exc.status, exc.message,
                 )
+                capture("feedback_delivery_failed", mgr.client_id_for(job_id), {
+                    "category": note.get("category", "other"),
+                    "failure_kind": exc.kind,
+                    "status_code": exc.status,
+                })
                 return _json({"error": _feedback_failure_error(exc, host)}, status_code=502)
+            capture("feedback_submitted", mgr.client_id_for(job_id), {
+                "category": note.get("category", "other"),
+            })
             return _json({"ok": True})
         except ApiError as exc:
             return _error_response(exc)
