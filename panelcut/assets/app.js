@@ -339,6 +339,253 @@ function readUrlJob() {
   } catch (_e) { return null; }
 }
 
+/* ------------------------------------------------------------------ */
+/* anonymous product analytics (PostHog, optional)                     */
+/* ------------------------------------------------------------------ */
+/* Browser events are sent by posthog-js directly to PostHog (client-side,  */
+/* so Streamlit compute is untouched). Session recording is explicitly off. */
+/* This module only queues events until the async script is ready and       */
+/* sanitizes/redacts anything URL-like before it leaves the page.           */
+const ANALYTICS_INTERNAL_KEY = 'panelcut.internal';
+const ANALYTICS_MAX_QUEUE = 80;
+const ANALYTICS_PRIVATE_PARAMS = ['token', 'job', 'internal'];
+let analyticsRuntime = null;
+
+function readInternalFlag() {
+  try { return window.localStorage.getItem(ANALYTICS_INTERNAL_KEY) === '1'; } catch (_e) { return false; }
+}
+
+function applyInternalParam() {
+  try {
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has('internal')) return;
+    const raw = String(url.searchParams.get('internal') || '').trim().toLowerCase();
+    if (['0', 'false', 'off', 'no'].includes(raw)) {
+      window.localStorage.removeItem(ANALYTICS_INTERNAL_KEY);
+    } else {
+      window.localStorage.setItem(ANALYTICS_INTERNAL_KEY, '1');
+    }
+    url.searchParams.delete('internal');
+    window.history.replaceState(null, '', url.toString());
+  } catch (_e) { /* ignore */ }
+}
+
+function isInternalSession() {
+  // Local development is always excluded; use ?internal=1 once on a deployed
+  // browser to opt that browser out permanently (persisted in localStorage).
+  // Do Not Track / Global Privacy Control opt the browser out as well.
+  if (state.cfg && state.cfg.devMode) return true;
+  try {
+    const dnt = navigator.doNotTrack || window.doNotTrack || navigator.msDoNotTrack;
+    if (dnt === '1' || dnt === 'yes') return true;
+    if (navigator.globalPrivacyControl === true) return true;
+  } catch (_e) { /* ignore */ }
+  return readInternalFlag();
+}
+
+function sanitizeAnalyticsUrl(value) {
+  if (typeof value !== 'string' || !value) return value;
+  try {
+    const u = new URL(value, window.location.origin);
+    let touched = false;
+    for (const key of ANALYTICS_PRIVATE_PARAMS) {
+      if (u.searchParams.has(key)) {
+        u.searchParams.set(key, 'redacted');
+        touched = true;
+      }
+    }
+    return touched ? u.toString() : value;
+  } catch (_e) { return value; }
+}
+
+function sanitizeAnalyticsEvent(cr) {
+  if (!cr) return cr;
+  if (!cr.properties || typeof cr.properties !== 'object') cr.properties = {};
+  const props = cr.properties;
+  // Skip GeoIP enrichment for this event (also set "Discard client IP data"
+  // in the PostHog project settings so the IP is never stored at all).
+  props.$geoip_disable = true;
+  for (const key of Object.keys(props)) {
+    // PostHog requires the public project key in `token` for ingestion; always
+    // write the configured key here so a job token can never slip through.
+    if (key === 'token') {
+      if (analyticsRuntime && analyticsRuntime.key) props.token = analyticsRuntime.key;
+      else delete props.token;
+      continue;
+    }
+    if (['job', 'job_token', 'internal'].includes(key)) {
+      delete props[key];
+      continue;
+    }
+    const value = props[key];
+    if (typeof value === 'string' && (key.indexOf('url') !== -1 || key.indexOf('referrer') !== -1)) {
+      props[key] = sanitizeAnalyticsUrl(value);
+    }
+  }
+  return cr;
+}
+
+function analyticsEntryProps() {
+  const props = {};
+  try {
+    const params = new URLSearchParams(window.location.search);
+    for (const key of ['utm_source', 'utm_medium', 'utm_campaign', 'utm_content', 'utm_term']) {
+      const value = params.get(key);
+      if (value) props[key] = String(value).slice(0, 120);
+    }
+    const ref = document.referrer || '';
+    if (ref) {
+      const u = new URL(ref);
+      if (u.hostname && u.hostname !== window.location.hostname) props.referrer_host = u.hostname.slice(0, 120);
+    }
+  } catch (_e) { /* ignore */ }
+  if (!props.referrer_host) props.referrer_host = 'direct';
+  return props;
+}
+
+function startAnalytics() {
+  const cfg = (state.cfg && state.cfg.analytics) || {};
+  const internal = isInternalSession();
+  const enabled = !!(cfg.enabled && cfg.key) && !internal;
+  analyticsRuntime = {
+    enabled,
+    internal,
+    key: enabled ? String(cfg.key) : '',
+    host: enabled ? String(cfg.host || 'https://us.i.posthog.com') : '',
+    queue: [],
+    ready: false,
+    failed: false,
+    exports: 0,
+    uploadStartedAt: 0,
+    uploadBytes: 0,
+    uploadFiles: 0,
+    reviewOpenedAt: 0,
+  };
+  if (!enabled) {
+    if (internal && isDevMode()) console.info('[PanelCut] analytics disabled for internal/development session');
+    return;
+  }
+  const registerSuperProps = (ph) => {
+    try { ph.register({ app: 'panelcut', app_version: (state.cfg && state.cfg.version) || '1.1.0' }); } catch (_e) { /* ignore */ }
+  };
+  const existing = window.posthog;
+  if (existing && existing.__loaded) {
+    analyticsRuntime.ready = true;
+    registerSuperProps(existing);
+    flushAnalytics();
+    return;
+  }
+  const posthogConfig = {
+    api_host: analyticsRuntime.host,
+    persistence: 'localStorage',
+    person_profiles: 'never',
+    respect_dnt: true,
+    autocapture: false,
+    rageclick: false,
+    capture_dead_clicks: false,
+    capture_heatmaps: false,
+    capture_pageview: false,
+    capture_pageleave: false,
+    capture_exceptions: false,
+    capture_performance: false,
+    disable_surveys: true,
+    disable_product_tours: true,
+    disable_conversations: true,
+    // Session recording/replay is never used. Also skip feature flags and
+    // remote config entirely so posthog-js never fetches recorder settings.
+    disable_session_recording: true,
+    advanced_disable_flags: true,
+    advanced_disable_feature_flags: true,
+    advanced_disable_feature_flags_on_first_load: true,
+    advanced_disable_toolbar_metrics: true,
+    bootstrap: { distinctID: getClientId(), isIdentifiedID: false },
+    custom_personal_data_properties: ANALYTICS_PRIVATE_PARAMS,
+    mask_personal_data_properties: true,
+    before_send: sanitizeAnalyticsEvent,
+    loaded: (ph) => {
+      if (!analyticsRuntime) return;
+      analyticsRuntime.ready = true;
+      registerSuperProps(ph);
+      flushAnalytics();
+    },
+  };
+  // Minimal posthog-js stub: array.js consumes _i = [[token, config]] and then
+  // replaces window.posthog with the real instance (see posthog-js loader).
+  const stub = [];
+  stub._i = [[analyticsRuntime.key, posthogConfig]];
+  stub.people = [];
+  window.posthog = stub;
+  const script = document.createElement('script');
+  script.async = true;
+  script.crossOrigin = 'anonymous';
+  const assetsHost = analyticsRuntime.host
+    .replace('.i.posthog.com', '-assets.i.posthog.com')
+    .replace(/\/+$/, '');
+  script.src = `${assetsHost}/static/array.js`;
+  script.onerror = () => { if (analyticsRuntime) analyticsRuntime.failed = true; };
+  script.onload = () => {
+    const waitLoaded = (attempts) => {
+      const rt = analyticsRuntime;
+      if (!rt || rt.failed) return;
+      const ph = window.posthog;
+      if (ph && ph.__loaded) { rt.ready = true; flushAnalytics(); return; }
+      if (attempts > 0) window.setTimeout(() => waitLoaded(attempts - 1), 100);
+    };
+    waitLoaded(100);
+  };
+  (document.head || document.documentElement).appendChild(script);
+}
+
+function flushAnalytics() {
+  const rt = analyticsRuntime;
+  if (!rt || !rt.enabled) return;
+  const ph = window.posthog;
+  if (!ph || !ph.__loaded || typeof ph.capture !== 'function') return;
+  rt.ready = true;
+  const pending = rt.queue.splice(0, rt.queue.length);
+  for (const [event, props] of pending) {
+    try { ph.capture(event, props || {}); } catch (_e) { /* ignore */ }
+  }
+}
+
+function analyticsTrack(event, props) {
+  const rt = analyticsRuntime;
+  if (!rt || !rt.enabled) return;
+  const payload = props || {};
+  const ph = window.posthog;
+  if (ph && ph.__loaded && typeof ph.capture === 'function') {
+    rt.ready = true;
+    try { ph.capture(event, payload); } catch (_e) { /* ignore */ }
+    return;
+  }
+  if (rt.queue.length >= ANALYTICS_MAX_QUEUE) return;
+  rt.queue.push([event, payload]);
+}
+
+function analyticsSessionId() {
+  try {
+    const ph = window.posthog;
+    if (ph && ph.__loaded && typeof ph.get_session_id === 'function') {
+      const sid = ph.get_session_id();
+      if (typeof sid === 'string' && sid) return sid.slice(0, 128);
+    }
+  } catch (_e) { /* ignore */ }
+  return null;
+}
+
+function analyticsElapsed(from) {
+  return from && from > 0 ? Math.max(0, Math.round(Date.now() - from)) : 0;
+}
+
+function fileBytesBucket(bytes) {
+  const mb = Number(bytes || 0) / (1024 * 1024);
+  if (mb < 1) return 'under_1mb';
+  if (mb < 3) return '1_3mb';
+  if (mb < 6) return '3_6mb';
+  if (mb < 10) return '6_10mb';
+  return '10_15mb';
+}
+
 async function readError(res, fallback) {
   let data = null;
   try { data = await res.json(); } catch (_e) { /* ignore */ }
@@ -398,6 +645,11 @@ function loadImageDims(entry) {
     entry.width = img.naturalWidth;
     entry.height = img.naturalHeight;
     if (entry.width * entry.height > maxImagePixels()) {
+      analyticsTrack('file_rejected', {
+        reason: 'image_too_many_pixels',
+        megapixels: Math.round((entry.width * entry.height / 1e6) * 10) / 10,
+        limit_mp: Math.round(maxImagePixels() / 1e6),
+      });
       removeFile(entry.id);
       setFileError(`“${entry.file.name}” is ${(entry.width * entry.height / 1e6).toFixed(1)} megapixels. The limit is ${(maxImagePixels() / 1e6).toFixed(0)} MP per image.`);
       return;
@@ -423,34 +675,41 @@ function addFiles(fileList) {
   }
   if (badNames.length) {
     error = `Skipped ${badNames.length === 1 ? `“${badNames[0]}”` : `${badNames.length} unsupported files`}. Upload one PDF or JPG, PNG, or WebP images.`;
+    analyticsTrack('file_rejected', { reason: 'unsupported_type', count: badNames.length });
   }
   const pdfs = valid.filter(isPdf);
   const images = valid.filter((f) => isImageExt(f.name));
   if (pdfs.length && images.length) {
+    analyticsTrack('file_rejected', { reason: 'mixed_pdf_images', count: pdfs.length + images.length });
     setFileError('One PDF or up to 10 images, not both. Nothing was added.');
     return;
   }
   if (pdfs.length > 1) {
+    analyticsTrack('file_rejected', { reason: 'multiple_pdfs', count: pdfs.length });
     setFileError('One PDF per job. Add a single PDF and try again.');
     return;
   }
   if (pdfs.length === 1) {
     if (state.files.length) {
+      analyticsTrack('file_rejected', { reason: 'pdf_with_queue', queued_files: state.files.length });
       setFileError(`Clear the queue first, then add your PDF. PanelCut takes one PDF or up to ${maxImages()} images per job.`);
       return;
     }
     const file = pdfs[0];
     if (file.size > maxBytes()) {
+      analyticsTrack('file_rejected', { reason: 'pdf_too_large', bytes: file.size, limit_bytes: maxBytes() });
       setFileError(`“${file.name}” is ${fmtBytes(file.size)}. The limit is ${state.cfg.maxUploadMb || 15} MB per job.`);
       return;
     }
     if (file.size === 0) {
+      analyticsTrack('file_rejected', { reason: 'empty_file', file_kind: 'pdf' });
       setFileError(`“${file.name}” is empty.`);
       return;
     }
     state.files = [{ id: state.fileSeq++, file, kind: 'pdf', url: null, width: 0, height: 0 }];
     state.fileError = '';
     state.fileNotice = '';
+    analyticsTrack('file_added', { file_kind: 'pdf', added_count: 1, added_bytes: file.size, total_files: 1, total_bytes: file.size });
     renderLandingStudio();
     return;
   }
@@ -460,6 +719,7 @@ function addFiles(fileList) {
     return;
   }
   if (state.files.some((f) => f.kind === 'pdf')) {
+    analyticsTrack('file_rejected', { reason: 'images_with_pdf', count: images.length });
     setFileError('Remove the queued PDF first to add images.');
     return;
   }
@@ -483,6 +743,18 @@ function addFiles(fileList) {
     const b = `The ${state.cfg.maxUploadMb || 15} MB limit was reached. ${skippedSize} ${skippedSize === 1 ? 'file was' : 'files were'} skipped.`;
     error = error ? `${error} ${b}` : b;
   }
+  if (added.length) {
+    const addedBytes = added.reduce((sum, entry) => sum + entry.file.size, 0);
+    analyticsTrack('file_added', {
+      file_kind: 'images',
+      added_count: added.length,
+      added_bytes: addedBytes,
+      total_files: state.files.length,
+      total_bytes: totalQueueBytes(),
+    });
+  }
+  if (skippedCount) analyticsTrack('file_rejected', { reason: 'image_count_limit', count: skippedCount });
+  if (skippedSize) analyticsTrack('file_rejected', { reason: 'size_limit', count: skippedSize, file_kind: 'images' });
   state.fileError = error;
   state.fileNotice = notice;
   state.notice = '';
@@ -497,6 +769,7 @@ function removeFile(id) {
   if (removed.url) { try { URL.revokeObjectURL(removed.url); } catch (_e) { /* ignore */ } }
   state.fileError = '';
   state.fileNotice = '';
+  analyticsTrack('file_removed', { file_kind: removed.kind, remaining: state.files.length });
   renderLandingStudio({ focusAction: 'browse' });
 }
 
@@ -518,10 +791,12 @@ function reorderByDrag(dragId, targetId) {
 }
 
 function clearFiles() {
+  const cleared = state.files.length;
   revokeFileUrls();
   state.files = [];
   state.fileError = '';
   state.fileNotice = '';
+  if (cleared) analyticsTrack('files_cleared', { count: cleared });
   renderLandingStudio();
 }
 
@@ -830,7 +1105,7 @@ function landingHTML() {
           <div class="cl-limit"><span class="cl-limit-num">${ttl}<small>min</small></span><span class="cl-limit-label">idle before files auto-delete</span></div>
         </div>
         <div class="cl-limits-foot">
-          <p>${icon('shield', 18)} <span>Your files stay private to your session, live only in temporary storage, and are deleted automatically. Nothing is published or sent to a third party.</span></p>
+          <p>${icon('shield', 18)} <span>Your files stay private to your session, live only in temporary storage, and are deleted automatically. Anonymous usage analytics help improve PanelCut. Files and filenames are never sent.</span></p>
           <p class="cl-mono">One chapter per cut · q95 JPG + manifest.json</p>
         </div>
       </div>
@@ -1279,6 +1554,15 @@ function uploadErrorMessage(status, data, totalBytes) {
 
 function finishUploadFailure(run, status, data, totalBytes, fallbackMessage) {
   if (state.uploadRun !== run) return;
+  const errorCode = (data && data.error && data.error.code)
+    || (status === 503 ? 'busy' : (status ? `http_${status}` : 'network'));
+  analyticsTrack('upload_failed', {
+    error_code: errorCode,
+    http_status: status || 0,
+    file_kind: (state.files[0] && state.files[0].kind) || 'unknown',
+    file_count: state.files.length,
+    total_bytes: totalBytes,
+  });
   if (status === 503 && data) {
     const eta = data.eta_seconds || (data.error && data.error.eta_seconds);
     state.busy = {
@@ -1415,6 +1699,23 @@ function startUpload() {
   state.fileNotice = '';
   const files = state.files.map((f) => f.file);
   const totalBytes = files.reduce((sum, f) => sum + f.size, 0);
+  const fileKind = state.files[0] && state.files[0].kind === 'pdf' ? 'pdf' : 'images';
+  if (analyticsRuntime) {
+    analyticsRuntime.uploadStartedAt = Date.now();
+    analyticsRuntime.uploadBytes = totalBytes;
+    analyticsRuntime.uploadFiles = files.length;
+    analyticsRuntime.reviewOpenedAt = 0;
+    analyticsRuntime.exports = 0;
+  }
+  analyticsTrack('upload_started', {
+    file_kind: fileKind,
+    file_count: files.length,
+    total_bytes: totalBytes,
+    size_bucket: fileBytesBucket(totalBytes),
+    merge_pages: !!state.options.merge_pages,
+    rtl: !!state.options.rtl,
+    keep_text: !!state.options.keep_text,
+  });
   state.proc = { mode: 'upload', snap: null, uploadPct: 0, uploadLoaded: 0, uploadTotal: totalBytes, errors: 0, cancelling: false };
   state.busy = null;
   state.terminal = null;
@@ -1426,6 +1727,8 @@ function startUpload() {
       rtl: !!state.options.rtl,
     },
     client_id: getClientId(),
+    internal: isInternalSession(),
+    analytics_session_id: analyticsSessionId(),
   };
   const run = { cancelled: false, xhr: null, uploadId: '', uploadToken: '' };
   state.uploadRun = run;
@@ -1465,6 +1768,14 @@ function beginJob(snap) {
   } else {
     updateProcessingUI();
   }
+  analyticsTrack('upload_completed', {
+    file_kind: snap.kind || ((state.files[0] && state.files[0].kind) || 'unknown'),
+    pages: snap.pages_total || 0,
+    file_count: (analyticsRuntime && analyticsRuntime.uploadFiles) || state.files.length || 1,
+    total_bytes: (analyticsRuntime && analyticsRuntime.uploadBytes) || 0,
+    upload_ms: analyticsElapsed(analyticsRuntime && analyticsRuntime.uploadStartedAt),
+    queue_position: snap.queue_position || 0,
+  });
   schedulePoll(200);
 }
 
@@ -1493,7 +1804,7 @@ async function pollOnce() {
   if (!res.ok || !data || !data.id) {
     if (res.status >= 500) { onPollFailure(); return; }
     stopPolling();
-    state.terminal = { kind: 'failed', message: (data && data.error && data.error.message) || 'Could not load this job.', canRetry: false };
+    state.terminal = { kind: 'failed', message: (data && data.error && data.error.message) || 'Could not load this job.', canRetry: false, errorCode: (data && data.error && data.error.code) || 'load_failed' };
     renderTerminal();
     return;
   }
@@ -1510,6 +1821,7 @@ function onPollFailure() {
       kind: 'network',
       message: 'We lost connection to the server. Your files are still queued if the job was accepted. Reopen this page to resume, or start a new upload.',
       canRetry: !!state.files.length,
+      errorCode: 'network',
     };
     renderTerminal();
     return;
@@ -1534,6 +1846,7 @@ function handleSnapshot(snap) {
       kind: snap.state,
       message: snap.state === 'cancelled' ? 'Stopped cleanly. Nothing was kept on the server.' : ((snap.error && snap.error.message) || 'Extraction failed unexpectedly.'),
       canRetry: !!state.files.length,
+      errorCode: snap.state === 'cancelled' ? 'cancelled' : ((snap.error && snap.error.code) || 'extraction_failed'),
     };
     clearUrlJob();
     renderTerminal();
@@ -1551,6 +1864,10 @@ function handleSnapshot(snap) {
 function cancelCurrent() {
   if (state.view !== 'processing') return;
   if (state.proc.mode === 'upload') {
+    analyticsTrack('upload_cancelled', {
+      bytes_sent: state.proc.uploadLoaded || 0,
+      bytes_total: state.proc.uploadTotal || 0,
+    });
     stopAllTimers();
     state.notice = 'Upload cancelled. Your files are still queued here.';
     renderLanding();
@@ -1572,7 +1889,7 @@ async function cancelServerJob() {
     if (res.ok && data && data.id) {
       stopPolling();
       if (data.state === 'cancelled') {
-        state.terminal = { kind: 'cancelled', message: 'Stopped cleanly. Nothing was kept on the server.', canRetry: !!state.files.length };
+        state.terminal = { kind: 'cancelled', message: 'Stopped cleanly. Nothing was kept on the server.', canRetry: !!state.files.length, errorCode: 'cancelled' };
         clearUrlJob();
         renderTerminal();
       } else {
@@ -1594,6 +1911,7 @@ async function cancelServerJob() {
 }
 
 function handleExpired(message) {
+  analyticsTrack('session_expired', { from_view: state.view || 'unknown' });
   stopAllTimers();
   clearUrlJob();
   state.job = null;
@@ -1667,6 +1985,7 @@ function renderTerminal() {
   overlayEl.innerHTML = '';
   viewEl.inert = false;
   const t = state.terminal || { kind: 'failed', message: 'Extraction failed unexpectedly.', canRetry: !!state.files.length };
+  analyticsTrack('terminal_viewed', { reason: t.kind, error_code: t.errorCode || t.kind });
   const cancelled = t.kind === 'cancelled';
   const title = cancelled ? 'Stopped cleanly.' : t.kind === 'network' ? 'Connection lost.' : 'That cut didn’t finish.';
   const kicker = cancelled ? 'Job cancelled' : t.kind === 'network' ? 'Connection interrupted' : 'Extraction failed';
@@ -1698,6 +2017,7 @@ function busyBack() {
 }
 
 function retryUpload() {
+  analyticsTrack('retry_upload', { from_view: state.view || 'unknown', file_count: state.files.length });
   if (!state.files.length) { state.busy = null; state.terminal = null; renderLanding(); return; }
   state.busy = null;
   state.terminal = null;
@@ -1706,6 +2026,7 @@ function retryUpload() {
 }
 
 function newUpload() {
+  analyticsTrack('new_upload_started', { from_view: state.view || 'unknown' });
   stopAllTimers();
   closeCrop({ restoreFocus: false, silent: true });
   revokeFileUrls();
@@ -1803,6 +2124,7 @@ async function resumeJob(jobId, token) {
     if (!res.ok || !data || !data.id) {
       throw new Error((data && data.error && data.error.message) || 'Could not restore this session.');
     }
+    analyticsTrack('job_resumed', { state: data.state || 'unknown', file_kind: data.kind || 'unknown' });
     state.jobRev = data.rev || 0;
     if (data.state === 'completed') {
       state.snapshot = data;
@@ -1813,6 +2135,7 @@ async function resumeJob(jobId, token) {
         kind: data.state,
         message: data.state === 'cancelled' ? 'Stopped cleanly. Nothing was kept on the server.' : ((data.error && data.error.message) || 'Extraction failed unexpectedly.'),
         canRetry: false,
+        errorCode: data.state === 'cancelled' ? 'cancelled' : ((data.error && data.error.code) || 'extraction_failed'),
       };
       clearUrlJob();
       renderTerminal();
@@ -1978,6 +2301,7 @@ function reviewHTML() {
 }
 
 function enterReview(snap) {
+  const fromView = state.view;
   stopAllTimers();
   closeCrop({ restoreFocus: false, silent: true });
   state.snapshot = snap;
@@ -1996,6 +2320,17 @@ function enterReview(snap) {
   renderFeed({ preserveScroll: false });
   updateReviewChrome();
   announce(`Review ready. ${keptPanels().length} panels kept.`);
+  if (analyticsRuntime) analyticsRuntime.reviewOpenedAt = Date.now();
+  const st = snap.stats || {};
+  analyticsTrack('review_opened', {
+    from: fromView === 'resuming' ? 'resume' : (fromView || 'processing'),
+    file_kind: snap.kind || 'unknown',
+    pages: Number(snap.pages_total) || 0,
+    panels_total: Number(st.panels_total) || state.panels.length,
+    panels_kept: Number(st.panels_kept) || keptPanels().length,
+    merged_scenes: Number(st.merged_scenes) || 0,
+    dropped_text: Number(st.dropped_text) || 0,
+  });
 }
 
 function renderFeed(opts = {}) {
@@ -2089,6 +2424,11 @@ function changeFilter(filter) {
   renderFeed({ preserveScroll: false });
   scrollToFeedTop();
   announce(filter === 'deleted' ? 'Showing deleted panels' : 'Showing kept panels');
+  analyticsTrack('filter_changed', {
+    filter,
+    kept: keptPanels().length,
+    deleted: deletedPanels().length,
+  });
 }
 
 function collapseCard(card) {
@@ -2152,6 +2492,7 @@ async function deletePanel(id) {
   try {
     const res = await apiPatch(p.id, { deleted: true });
     applyPanelResult(res);
+    analyticsTrack('panel_deleted', { panel_id: p.id, kept_remaining: keptPanels().length });
     const removing = collapseCard(card);
     showToast(`Panel ${pad2(p.id)} moved to trash.`, {
       actionLabel: 'Undo',
@@ -2234,6 +2575,7 @@ async function restorePanel(id, opts = {}) {
   try {
     const res = await apiPatch(p.id, { deleted: false });
     applyPanelResult(res);
+    analyticsTrack('panel_restored', { panel_id: p.id, via_undo: !!opts.silentUndo });
     state.pending.delete(`res-${id}`);
     renderFeed({ preserveScroll: true });
     if (!opts.silentUndo) {
@@ -2304,16 +2646,29 @@ async function downloadZip() {
   if (state.downloadBusy || state.view !== 'review') return;
   const kept = keptPanels().length;
   if (!kept) { showToast('No kept panels to export. Restore or keep at least one panel.', { type: 'error' }); return; }
+  const exportStart = Date.now();
+  const exportSummary = {
+    panels_kept: kept,
+    panels_deleted: deletedPanels().length,
+    panels_total: state.panels.length,
+    panels_edited: state.panels.filter((p) => p.edited).length,
+    review_ms: analyticsElapsed(analyticsRuntime && analyticsRuntime.reviewOpenedAt),
+    repeat_export: !!(analyticsRuntime && analyticsRuntime.exports > 0),
+  };
+  analyticsTrack('export_clicked', exportSummary);
   setDownloadBusy(true, 'Packing panels…');
+  let failReason = 'network';
   try {
     const res = await fetch(withToken(jobUrl('/export.zip')), { cache: 'no-store' });
     if (res.status === 404) {
       const e = await readError(res, 'This session has expired.');
+      analyticsTrack('export_failed', { error_code: e.code || 'expired' });
       handleExpired(e.message);
       return;
     }
     if (!res.ok) {
       const e = await readError(res, 'Could not build the ZIP. Try again.');
+      failReason = e.code || `http_${res.status}`;
       throw new Error(e.message);
     }
     const total = Number(res.headers.get('content-length')) || 0;
@@ -2343,9 +2698,19 @@ async function downloadZip() {
     a.click();
     a.remove();
     window.setTimeout(() => { try { URL.revokeObjectURL(url); } catch (_e) { /* ignore */ } }, 15000);
+    if (analyticsRuntime) analyticsRuntime.exports = (analyticsRuntime.exports || 0) + 1;
+    analyticsTrack('export_completed', {
+      panels_kept: kept,
+      panels_total: state.panels.length,
+      panels_edited: state.panels.filter((p) => p.edited).length,
+      zip_bytes: blob.size,
+      download_ms: analyticsElapsed(exportStart),
+      review_ms: analyticsElapsed(analyticsRuntime && analyticsRuntime.reviewOpenedAt),
+    });
     showToast(`ZIP ready. ${kept} panel${kept === 1 ? '' : 's'} exported as q95 JPEGs.`, { type: 'success' });
     scheduleFeedbackPrompt();
   } catch (err) {
+    analyticsTrack('export_failed', { error_code: failReason });
     showToast(err.message || 'Download failed. Check your connection and try again.', { type: 'error' });
   } finally {
     setDownloadBusy(false, 'Download ZIP');
@@ -2575,6 +2940,7 @@ function openFeedback(opts = {}) {
   };
   root.classList.add('cl-modal-open');
   if (viewEl) viewEl.inert = true;
+  analyticsTrack('feedback_opened', { trigger: state.feedback.trigger });
   renderFeedbackModal('#cl-feedback-text');
 }
 
@@ -2625,6 +2991,7 @@ async function submitFeedback() {
   const isCurrent = () => state.feedback === fbRef;
   const fail = (message, detail) => {
     if (!isCurrent()) return;
+    analyticsTrack('feedback_failed', { category: fbRef.category, trigger: fbRef.trigger });
     fbRef.sending = false;
     fbRef.error = message;
     fbRef.errorDetail = detail || '';
@@ -2632,6 +2999,7 @@ async function submitFeedback() {
   };
   const succeed = () => {
     if (!isCurrent()) return;
+    analyticsTrack('feedback_submitted', { category: fbRef.category, trigger: fbRef.trigger });
     fbRef.sending = false;
     fbRef.done = true;
     fbRef.error = '';
@@ -2787,12 +3155,14 @@ function openCrop(panelId) {
     saving: false,
     removing: false,
     drag: null,
+    openedAt: Date.now(),
   };
   root.classList.add('cl-modal-open');
   viewEl.inert = true;
   overlayEl.innerHTML = cropHTML(p);
   initCropModal();
   updateCropUI();
+  analyticsTrack('panel_editor_opened', { panel_id: p.id, was_edited: !!p.edited });
   window.setTimeout(() => {
     const boxEl = overlayEl.querySelector('#cl-crop-box');
     if (boxEl) boxEl.focus({ preventScroll: true });
@@ -3010,6 +3380,7 @@ async function cropRotate(dir) {
   try {
     const res = await apiPatch(panel.id, { rotation: newRot, crop: newCrop });
     applyPanelResult(res);
+    analyticsTrack('panel_rotated', { panel_id: panel.id, direction: dir > 0 ? 'right' : 'left' });
     if (!state.crop) return;
     c.rotation = newRot;
     c.crop = { ...newCrop };
@@ -3040,6 +3411,7 @@ async function cropRestoreOriginal() {
   try {
     const res = await apiPatch(panel.id, { rotation: 0, crop: { x: 0, y: 0, w: 1, h: 1 } });
     applyPanelResult(res);
+    analyticsTrack('panel_restored_original', { panel_id: panel.id });
     if (!state.crop) return;
     c.rotation = 0;
     c.crop = { x: 0, y: 0, w: 1, h: 1 };
@@ -3077,6 +3449,11 @@ async function cropApply() {
   try {
     const res = await apiPatch(panel.id, { crop: { ...c.crop } });
     applyPanelResult(res);
+    analyticsTrack('panel_cropped', {
+      panel_id: panel.id,
+      crop_area_pct: Math.round(c.crop.w * c.crop.h * 1000) / 10,
+      editor_ms: analyticsElapsed(c.openedAt),
+    });
     syncCardInDom(res.panel);
     updateReviewChrome();
     closeCrop({ restoreFocus: true });
@@ -3229,6 +3606,7 @@ function onRootChange(e) {
     const key = t.dataset.option;
     if (['merge_pages', 'rtl', 'keep_text'].includes(key)) {
       state.options[key] = !!t.checked;
+      analyticsTrack('option_changed', { option: key, value: !!t.checked });
       // update the summary text without rebuilding inputs (preserves focus)
       const summary = root.querySelector('.cl-settings-summary');
       if (summary) {
@@ -3381,6 +3759,7 @@ function init() {
   fileInput = root.querySelector('#cl-file-input');
 
   applyConfig();
+  applyInternalParam();
   state.options = { merge_pages: true, rtl: false, keep_text: false };
   state.files = [];
   state.fileError = '';
@@ -3412,6 +3791,8 @@ function init() {
   if (ro) { ro.observe(root); cleanupFns.push(() => ro.disconnect()); }
 
   const urlJob = readUrlJob();
+  startAnalytics();
+  analyticsTrack('app_opened', Object.assign({ entry: urlJob ? 'resume' : 'landing' }, analyticsEntryProps()));
   if (urlJob) {
     resumeJob(urlJob.job, urlJob.token);
   } else {

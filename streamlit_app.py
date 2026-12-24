@@ -14,6 +14,7 @@ from pathlib import Path
 
 import streamlit as st
 
+from panelcut import analytics
 from panelcut.errors import ApiError
 from panelcut.jobs import get_manager
 from panelcut.routes import (
@@ -36,6 +37,7 @@ async def lifespan(_app):
         yield {"manager": manager}
     finally:
         manager.shutdown()
+        analytics.shutdown()
 
 
 app = st.App(

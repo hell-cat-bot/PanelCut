@@ -32,7 +32,7 @@ import cv2
 import numpy as np
 from PIL import Image, ImageOps
 
-from . import config, media
+from . import analytics, config, media
 from .errors import (
     ApiError,
     BusyError,
@@ -178,6 +178,8 @@ class Job:
     updated_at: float
     last_access: float
     plans: list[dict[str, Any]] = field(default_factory=list)
+    internal: bool = False
+    analytics_session_id: str | None = None
     state: str = "queued"
     phase: str = "queued"
     cancel_requested: bool = False
@@ -474,7 +476,14 @@ class JobManager:
         return snap
 
     # ------------------------------------------------------------------ public API
-    def submit_job(self, staged: StagedUpload, client_id: str | None = None) -> Job:
+    def submit_job(
+        self,
+        staged: StagedUpload,
+        client_id: str | None = None,
+        *,
+        internal: bool = False,
+        analytics_session_id: str | None = None,
+    ) -> Job:
         """Admit a validated upload into the queue or raise BusyError/ClientBusyError."""
         client = _normalize_client_id(client_id)
         now = _now()
@@ -524,6 +533,8 @@ class JobManager:
                 file_names=[sf.name for sf in staged.files],
                 total_bytes=staged.total_bytes,
                 export_filename=export_filename,
+                internal=bool(internal),
+                analytics_session_id=analytics_session_id,
                 created_at=now,
                 queued_at=now,
                 updated_at=now,
@@ -532,8 +543,25 @@ class JobManager:
             )
             self.jobs[job_id] = job
             self.queue.append(job_id)
+            queue_position = len(self.queue)
             self.cv.notify_all()
-            return job
+        analytics.capture(
+            "job_created",
+            job.client_id,
+            {
+                "file_kind": job.kind,
+                "pages": job.page_count,
+                "total_bytes": job.total_bytes,
+                "total_megapixels": job.total_pixels / 1_000_000.0,
+                "merge_pages": bool(job.options_dict.get("merge_pages", True)),
+                "keep_text": bool(job.options_dict.get("keep_text", False)),
+                "rtl": bool(job.options_dict.get("rtl", False)),
+                "queue_position": queue_position,
+            },
+            session_id=job.analytics_session_id,
+            internal=job.internal,
+        )
+        return job
 
     def health(self) -> dict[str, Any]:
         with self.cv:
@@ -562,6 +590,8 @@ class JobManager:
 
     def cancel_job(self, job_id: str, token: str | None) -> dict[str, Any]:
         cleanup_dir: Path | None = None
+        cancelled_job: Job | None = None
+        cancelled_at = 0.0
         with self.cv:
             job = self._auth_locked(job_id, token)
             now = _now()
@@ -575,6 +605,8 @@ class JobManager:
                 job.updated_at = now
                 job.dir_exists = False
                 cleanup_dir = job.dir
+                cancelled_job = job
+                cancelled_at = now
                 self.cv.notify_all()
             elif job.state == "processing":
                 job.cancel_requested = True
@@ -582,6 +614,20 @@ class JobManager:
             snap = self._snapshot_locked(job, include_panels=False, now=now)
         if cleanup_dir is not None:
             shutil.rmtree(cleanup_dir, ignore_errors=True)
+        if cancelled_job is not None:
+            analytics.capture(
+                "job_cancelled",
+                cancelled_job.client_id,
+                {
+                    "file_kind": cancelled_job.kind,
+                    "pages": cancelled_job.page_count,
+                    "stage": "queued",
+                    "queue_wait_seconds": max(0.0, cancelled_at - cancelled_job.queued_at),
+                    "processing_seconds": 0.0,
+                },
+                session_id=cancelled_job.analytics_session_id,
+                internal=cancelled_job.internal,
+            )
         return snap
 
     def preview_file(self, job_id: str, token: str | None, panel_id: Any,
@@ -1082,6 +1128,7 @@ class JobManager:
             job.updated_at = now
             job.last_access = now
             job.total_duration = max(0.0, now - (job.started_at or now))
+            finalize_seconds = max(0.0, now - (job.finalize_started_at or now))
             # Adapt manager-wide throughput estimate from measured extraction time.
             if job.work_units > 0 and job.extraction_seconds > 0:
                 sample = _clamp(job.extraction_seconds / job.work_units,
@@ -1094,6 +1141,30 @@ class JobManager:
                 self.completed_jobs_seen += 1
             self._evict_completed_locked(now)
             self.cv.notify_all()
+            completed_props = {
+                "file_kind": job.kind,
+                "pages": job.page_count,
+                "panels_total": len(panels),
+                "merged_scenes": int(stats_static.get("merged_scenes", 0)),
+                "dropped_total": int(stats_static.get("dropped_total", 0)),
+                "dropped_text": int(stats_static.get("dropped_text", 0)),
+                "dropped_filler": int(stats_static.get("dropped_filler", 0)),
+                "extraction_seconds": max(0.0, job.extraction_seconds),
+                "finalize_seconds": finalize_seconds,
+                "processing_seconds": job.total_duration,
+                "queue_wait_seconds": max(0.0, (job.started_at or now) - job.queued_at),
+                "total_seconds": max(0.0, now - job.created_at),
+            }
+            completed_client = job.client_id
+            completed_session = job.analytics_session_id
+            completed_internal = job.internal
+        analytics.capture(
+            "job_completed",
+            completed_client,
+            completed_props,
+            session_id=completed_session,
+            internal=completed_internal,
+        )
 
     def _finish_failed(self, job: Job, message: str, code: str) -> None:
         now = _now()
@@ -1107,8 +1178,25 @@ class JobManager:
             job.last_access = now
             job.dir_exists = False
             job_dir = job.dir
+            failed_props = {
+                "file_kind": job.kind,
+                "pages": job.page_count,
+                "error_code": code,
+                "queue_wait_seconds": max(0.0, (job.started_at or now) - job.queued_at),
+                "processing_seconds": max(0.0, now - (job.started_at or job.created_at)),
+            }
+            failed_client = job.client_id
+            failed_session = job.analytics_session_id
+            failed_internal = job.internal
             self.cv.notify_all()
         shutil.rmtree(job_dir, ignore_errors=True)
+        analytics.capture(
+            "job_failed",
+            failed_client,
+            failed_props,
+            session_id=failed_session,
+            internal=failed_internal,
+        )
 
     def _finish_cancelled(self, job: Job) -> None:
         now = _now()
@@ -1120,8 +1208,25 @@ class JobManager:
             job.last_access = now
             job.dir_exists = False
             job_dir = job.dir
+            cancelled_props = {
+                "file_kind": job.kind,
+                "pages": job.page_count,
+                "stage": "processing",
+                "queue_wait_seconds": max(0.0, (job.started_at or now) - job.queued_at),
+                "processing_seconds": max(0.0, now - (job.started_at or job.created_at)),
+            }
+            cancelled_client = job.client_id
+            cancelled_session = job.analytics_session_id
+            cancelled_internal = job.internal
             self.cv.notify_all()
         shutil.rmtree(job_dir, ignore_errors=True)
+        analytics.capture(
+            "job_cancelled",
+            cancelled_client,
+            cancelled_props,
+            session_id=cancelled_session,
+            internal=cancelled_internal,
+        )
 
     def _evict_completed_locked(self, now: float) -> None:
         completed = [j for j in self.jobs.values() if j.state in TERMINAL_STATES and j.id != self.active_id]

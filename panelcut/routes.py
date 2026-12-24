@@ -67,7 +67,12 @@ def _finalize_upload_session(mgr: JobManager, session: UploadSession) -> dict[st
             except Exception:
                 pass
         shutil.rmtree(session.dir, ignore_errors=True)
-    job = mgr.submit_job(staged, session.client_id)
+    job = mgr.submit_job(
+        staged,
+        session.client_id,
+        internal=session.internal,
+        analytics_session_id=session.analytics_session_id,
+    )
     return _created_snapshot(mgr, job)
 
 
@@ -131,8 +136,23 @@ def build_routes(manager_getter: Callable[[], JobManager] = get_manager) -> list
             async with request.form(max_files=config.MAX_IMAGES + 2, max_fields=24) as form:
                 files = form.getlist("files")
                 client_id = form.get("client_id") or request.headers.get("x-client-id")
+                raw_internal = form.get("internal")
+                internal = (
+                    isinstance(raw_internal, str)
+                    and raw_internal.strip().lower() in ("1", "true", "yes", "on")
+                )
+                raw_session = form.get("analytics_session_id")
+                analytics_session_id = (
+                    raw_session.strip()[:128] if isinstance(raw_session, str) and raw_session.strip() else None
+                )
                 staged = await run_in_threadpool(stage_upload, files, form, mgr.incoming_dir)
-                job = await run_in_threadpool(mgr.submit_job, staged, client_id)
+                job = await run_in_threadpool(
+                    mgr.submit_job,
+                    staged,
+                    client_id,
+                    internal=internal,
+                    analytics_session_id=analytics_session_id,
+                )
             return _json(_created_snapshot(mgr, job), status_code=201)
         except (MultiPartException, HTTPException) as exc:
             if isinstance(exc, HTTPException) and exc.status_code not in (400, 413, 422):

@@ -71,6 +71,8 @@ class UploadSession:
     files: list[_FileState]
     options: dict[str, bool]
     client_id: str | None
+    internal: bool
+    analytics_session_id: str | None
     dir: Path
     created_at: float
     updated_at: float
@@ -170,7 +172,9 @@ class UploadStore:
         self._remove_dirs(dirs)
 
     # ------------------------------------------------------------------ metadata
-    def _parse_meta(self, meta: Any) -> tuple[list[dict[str, Any]], dict[str, bool], str | None]:
+    def _parse_meta(self, meta: Any) -> tuple[
+        list[dict[str, Any]], dict[str, bool], str | None, bool, str | None
+    ]:
         if not isinstance(meta, dict):
             raise ValidationError("Upload metadata is missing or invalid.", code="bad_upload")
         raw_files = meta.get("files")
@@ -215,7 +219,20 @@ class UploadStore:
         client_id = meta.get("client_id")
         if not isinstance(client_id, str) or len(client_id) > _MAX_CLIENT_ID_CHARS:
             client_id = None
-        return files, options, client_id
+        raw_internal = meta.get("internal")
+        if isinstance(raw_internal, bool):
+            internal = raw_internal
+        elif isinstance(raw_internal, str):
+            internal = raw_internal.strip().lower() in ("1", "true", "yes", "on")
+        else:
+            internal = False
+        raw_session = meta.get("analytics_session_id")
+        if isinstance(raw_session, str):
+            analytics_session_id = "".join(
+                ch for ch in raw_session if ch.isprintable()).strip()[:_MAX_CLIENT_ID_CHARS] or None
+        else:
+            analytics_session_id = None
+        return files, options, client_id, internal, analytics_session_id
 
     # ------------------------------------------------------------------ chunk mechanics
     def _append_chunk(self, session: UploadSession, file_index: int, chunk_index: int,
@@ -275,7 +292,7 @@ class UploadStore:
         ``(public_dict, session)`` when the first chunk already completed every
         file (the caller must then finalize/discard the returned session).
         """
-        files_meta, options, client_id = self._parse_meta(meta)
+        files_meta, options, client_id, internal, analytics_session_id = self._parse_meta(meta)
         now = _now()
         upload_id = secrets.token_hex(12)
         token = secrets.token_urlsafe(24)
@@ -293,6 +310,8 @@ class UploadStore:
                 files=file_states,
                 options=options,
                 client_id=client_id,
+                internal=internal,
+                analytics_session_id=analytics_session_id,
                 dir=session_dir,
                 created_at=now,
                 updated_at=now,

@@ -162,7 +162,9 @@ def get_data_dir() -> Path:
 
 
 def public_config() -> dict:
-    """Limits exposed to the frontend (for live validation + display)."""
+    """Limits + public settings exposed to the frontend."""
+    from . import analytics
+
     return {
         "version": VERSION,
         "maxUploadMb": MAX_UPLOAD_MB,
@@ -187,4 +189,5 @@ def public_config() -> dict:
             get_feedback_access_key() if feedback_transport() == "browser" else ""
         ),
         "devMode": dev_mode(),
+        "analytics": analytics.public_config(),
     }
