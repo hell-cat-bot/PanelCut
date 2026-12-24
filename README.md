@@ -126,9 +126,9 @@ Text-only crops are dropped by default. If it was mostly dialogue, run again wit
 
 ## Privacy
 
-Your files stay private to your session. They're stored temporarily and deleted automatically, and nothing is published, indexed, or shared. There are no accounts.
+Your files stay private to your session. They're stored temporarily and deleted automatically, and nothing in your upload is published, indexed, or shared. There are no accounts.
 
-PanelCut may use optional, anonymous product analytics (PostHog) to understand where the flow can be improved. Events contain only counts, sizes, timings, and error codes. Files, filenames, feedback text, job tokens, and emails are never sent. Session recordings and session replay are disabled. Browsers sending Do Not Track or Global Privacy Control are excluded. The owner's deployment has analytics off until a PostHog key is configured; setup and privacy details are in `docs/ANALYTICS.md` in the project repository.
+PanelCut uses optional, anonymous product analytics (PostHog) to check that features are working and to see where the upload-to-export flow can be improved. Events contain only counts, sizes, timings, error codes, and selected options. Files, filenames, feedback text, job tokens, and emails are never sent. Session recording and replay are disabled. Browsers sending Do Not Track or Global Privacy Control are excluded, and analytics is off unless a PostHog key is configured. See [ANALYTICS.md](ANALYTICS.md) for what is tracked and how to turn it off.
 
 After a download you may see an optional one-question popup asking what to improve. It's anonymous, nothing is stored, and you can close it.
 

@@ -10,7 +10,7 @@ runOnSave = false
 [browser]
 # Streamlit's own anonymous library telemetry (feature/command usage, Streamlit & Python
 # version - never app files, panels, or user content). Kept off because it gives the app
-# owner nothing useful; PanelCut's own optional PostHog analytics (see docs/ANALYTICS.md)
+# owner nothing useful; PanelCut's own optional PostHog analytics (see ANALYTICS.md)
 # is configured separately via secrets.
 gatherUsageStats = false
 
