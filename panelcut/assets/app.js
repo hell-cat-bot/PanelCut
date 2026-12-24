@@ -374,7 +374,7 @@ function isInternalSession() {
   // Local development is always excluded; use ?internal=1 once on a deployed
   // browser to opt that browser out permanently (persisted in localStorage).
   // Do Not Track / Global Privacy Control opt the browser out as well.
-  if (state.cfg && state.cfg.devMode) return true;
+  if (isDevMode()) return true;
   try {
     const dnt = navigator.doNotTrack || window.doNotTrack || navigator.msDoNotTrack;
     if (dnt === '1' || dnt === 'yes') return true;
